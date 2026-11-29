@@ -6,3 +6,13 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+eframe = "0.37.0"
+egui = "0.37"
+pdfium-render = "0.9.6"
+rfd = "0.18.0"
+signer-core = { version = "0.1.0", path = "../signer-core" }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+# Scripted scenarios used to capture the README screenshots.
+screenshots = ["dep:image"]

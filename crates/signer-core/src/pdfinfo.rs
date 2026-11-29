@@ -145,6 +145,52 @@ impl PageGeometry {
             .rem_euclid(360);
         Self { media_box: media, crop_box: crop, rotate }
     }
+
+    /// Size of the page as displayed (crop box, after `/Rotate`), in points.
+    pub fn display_size(&self) -> (f64, f64) {
+        let w = self.crop_box[2] - self.crop_box[0];
+        let h = self.crop_box[3] - self.crop_box[1];
+        if self.rotate % 180 == 90 { (h, w) } else { (w, h) }
+    }
+
+    /// Convert a point in display space (points from the top-left corner of the
+    /// page as shown on screen, y growing downwards) to PDF user space
+    /// (origin bottom-left, y growing upwards).
+    pub fn display_to_user(&self, u: f64, v: f64) -> (f64, f64) {
+        let [x0, y0, x1, y1] = self.crop_box;
+        match self.rotate {
+            90 => (x0 + v, y0 + u),
+            180 => (x1 - u, y0 + v),
+            270 => (x1 - v, y1 - u),
+            _ => (x0 + u, y1 - v),
+        }
+    }
+
+    /// Inverse of [`display_to_user`](Self::display_to_user).
+    pub fn user_to_display(&self, x: f64, y: f64) -> (f64, f64) {
+        let [x0, y0, x1, y1] = self.crop_box;
+        match self.rotate {
+            90 => (y - y0, x - x0),
+            180 => (x1 - x, y - y0),
+            270 => (y1 - y, x1 - x),
+            _ => (x - x0, y1 - y),
+        }
+    }
+
+    /// Convert a display-space rectangle (top-left `u,v`, size `w,h`) into a
+    /// user-space rectangle `[llx, lly, urx, ury]`.
+    pub fn display_rect_to_user(&self, u: f64, v: f64, w: f64, h: f64) -> [f64; 4] {
+        let (ax, ay) = self.display_to_user(u, v);
+        let (bx, by) = self.display_to_user(u + w, v + h);
+        [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]
+    }
+
+    /// Convert a user-space rectangle into display space as `(u, v, w, h)`.
+    pub fn user_rect_to_display(&self, r: [f64; 4]) -> (f64, f64, f64, f64) {
+        let (au, av) = self.user_to_display(r[0], r[1]);
+        let (bu, bv) = self.user_to_display(r[2], r[3]);
+        (au.min(bu), av.min(bv), (au - bu).abs(), (av - bv).abs())
+    }
 }
 
 fn inherited(doc: &Document, mut id: ObjectId, key: &[u8]) -> Option<Object> {
@@ -257,5 +303,49 @@ fn hash_object(doc: &Document, obj: &Object, h: &mut Sha256, seen: &mut HashSet<
             serialize(&mut buf, other);
             h.update(&buf);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageGeometry;
+
+    fn geom(rotate: i64) -> PageGeometry {
+        PageGeometry { media_box: [0.0, 0.0, 612.0, 792.0], crop_box: [10.0, 20.0, 610.0, 790.0], rotate }
+    }
+
+    #[test]
+    fn unrotated_flips_y_and_offsets_by_crop_box() {
+        let g = geom(0);
+        assert_eq!(g.display_size(), (600.0, 770.0));
+        assert_eq!(g.display_to_user(0.0, 0.0), (10.0, 790.0));
+        assert_eq!(g.display_to_user(600.0, 770.0), (610.0, 20.0));
+        assert_eq!(g.display_rect_to_user(100.0, 50.0, 200.0, 60.0), [110.0, 680.0, 310.0, 740.0]);
+    }
+
+    #[test]
+    fn round_trips_for_every_rotation() {
+        for r in [0, 90, 180, 270] {
+            let g = geom(r);
+            let (w, h) = g.display_size();
+            for (u, v) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h), (123.0, 45.0)] {
+                let (x, y) = g.display_to_user(u, v);
+                assert!(x >= 10.0 && x <= 610.0 && y >= 20.0 && y <= 790.0, "rot {r}: ({u},{v}) -> ({x},{y})");
+                let (u2, v2) = g.user_to_display(x, y);
+                assert!((u - u2).abs() < 1e-9 && (v - v2).abs() < 1e-9, "rot {r}");
+            }
+            let user = g.display_rect_to_user(30.0, 40.0, 100.0, 50.0);
+            let (u, v, rw, rh) = g.user_rect_to_display(user);
+            assert_eq!((u, v, rw, rh), (30.0, 40.0, 100.0, 50.0), "rot {r}");
+        }
+    }
+
+    #[test]
+    fn rotated_90_maps_top_left_to_bottom_left_origin() {
+        // Displayed rotated 90 degrees clockwise: the top-left of the screen is the
+        // user-space origin corner (x0, y0).
+        let g = geom(90);
+        assert_eq!(g.display_size(), (770.0, 600.0));
+        assert_eq!(g.display_to_user(0.0, 0.0), (10.0, 20.0));
     }
 }

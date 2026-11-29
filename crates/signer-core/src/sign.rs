@@ -148,7 +148,11 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
                 reason: req.reason.clone(),
                 location: req.location.clone(),
             };
-            let content = appearance::content_stream(r.width, r.height, &text);
+            // On rotated pages the appearance is drawn in the reader's orientation
+            // and rotated back into user space through the form /Matrix.
+            let rot = geom.rotate;
+            let (bw, bh) = if rot % 180 == 90 { (r.height, r.width) } else { (r.width, r.height) };
+            let content = appearance::content_stream(bw, bh, &text);
             let f1 = alloc();
             let f2 = alloc();
             objects.insert(f1, Object::Dictionary(standard_font("Helvetica")));
@@ -162,10 +166,11 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
                 "ProcSet",
                 Object::Array(vec![Object::Name(b"PDF".to_vec()), Object::Name(b"Text".to_vec())]),
             );
-            (
-                [r.x, r.y, r.x + r.width, r.y + r.height],
-                form_xobject(r.width, r.height, Some(res), content),
-            )
+            let mut xobj = form_xobject(bw, bh, Some(res), content);
+            if let Some(m) = rotation_matrix(rot) {
+                xobj.dict.set("Matrix", Object::Array(m.iter().map(|&v| Object::Integer(v)).collect()));
+            }
+            ([r.x, r.y, r.x + r.width, r.y + r.height], xobj)
         }
         None => ([0.0; 4], form_xobject(0.0, 0.0, None, Vec::new())),
     };
@@ -365,6 +370,17 @@ fn unique_field_name(existing: &BTreeSet<String>) -> String {
         .map(|i| format!("Signature{i}"))
         .find(|n| !existing.contains(n))
         .expect("an unused name always exists")
+}
+
+/// Form matrix that counter-rotates an upright appearance for a page shown
+/// rotated clockwise by `rotate` degrees.
+fn rotation_matrix(rotate: i64) -> Option<[i64; 6]> {
+    match rotate {
+        90 => Some([0, 1, -1, 0, 0, 0]),
+        180 => Some([-1, 0, 0, -1, 0, 0]),
+        270 => Some([0, -1, 1, 0, 0, 0]),
+        _ => None,
+    }
 }
 
 fn standard_font(base: &str) -> Dictionary {
