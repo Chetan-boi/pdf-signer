@@ -79,7 +79,11 @@ pub fn layout(width: f64, height: f64, lines: &[String]) -> TextLayout {
         .enumerate()
         .map(|(i, l)| {
             let w = text_width(l, i == 0);
-            if w > 0.0 { avail_w / w } else { f64::INFINITY }
+            if w > 0.0 {
+                avail_w / w
+            } else {
+                f64::INFINITY
+            }
         })
         .fold(f64::INFINITY, f64::min);
     let font_size = size_h.min(size_w).clamp(3.0, 14.0);
@@ -95,8 +99,16 @@ pub fn layout(width: f64, height: f64, lines: &[String]) -> TextLayout {
     let block_h = font_size * (CAP + DESC) + line_h * (n - 1.0);
     let bottom = (height - block_h) / 2.0;
     let first = bottom + block_h - font_size * CAP;
-    let baselines = (0..lines.len()).map(|i| (text_left, first - line_h * i as f64)).collect();
-    TextLayout { font_size, padding, accent_width, baselines, lines }
+    let baselines = (0..lines.len())
+        .map(|i| (text_left, first - line_h * i as f64))
+        .collect();
+    TextLayout {
+        font_size,
+        padding,
+        accent_width,
+        baselines,
+        lines,
+    }
 }
 
 /// Build the content stream of the appearance Form XObject.
@@ -197,7 +209,11 @@ pub fn text_width(s: &str, bold: bool) -> f64 {
     s.chars()
         .map(|c| {
             let b = win_ansi_byte(c);
-            if (32..=126).contains(&b) { table[(b - 32) as usize] } else { 556 }
+            if (32..=126).contains(&b) {
+                table[(b - 32) as usize]
+            } else {
+                556
+            }
         })
         .map(f64::from)
         .sum::<f64>()
@@ -271,7 +287,10 @@ mod tests {
             for (i, (line, (x, y))) in lay.lines.iter().zip(&lay.baselines).enumerate() {
                 let tw = text_width(line, i == 0) * lay.font_size;
                 assert!(x + tw <= w + 0.01, "line {i} overflows width in {w}x{h}");
-                assert!(*y >= 0.0 && *y <= h, "line {i} baseline outside box in {w}x{h}");
+                assert!(
+                    *y >= 0.0 && *y <= h,
+                    "line {i} baseline outside box in {w}x{h}"
+                );
             }
         }
     }

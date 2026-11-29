@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
 use egui::{
-    vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Layout, Modal, Pos2, Rect,
-    RichText, Sense, Stroke, StrokeKind, Ui,
+    vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Layout, Modal, Pos2,
+    Rect, RichText, Sense, Stroke, StrokeKind, Ui,
 };
 use pdfium_render::prelude::Pdfium;
 use signer_core::{
-    appearance, sign_pdf, CertifyMode, KeyAlgorithm, KeygenOptions, SignRequest, SignatureInfo, SignatureRect,
-    SignatureStatus, SignerError, SigningIdentity,
+    appearance, sign_pdf, CertifyMode, KeyAlgorithm, KeygenOptions, SignRequest, SignatureInfo,
+    SignatureRect, SignatureStatus, SignerError, SigningIdentity,
 };
 
 use crate::document::{guarded, Document};
@@ -22,7 +22,9 @@ use crate::theme;
 #[path = "scenario.rs"]
 mod scenario;
 
-const ZOOM_STEPS: [f32; 13] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0, 4.0];
+const ZOOM_STEPS: [f32; 13] = [
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0, 4.0,
+];
 const PAGE_GAP: f32 = 18.0;
 const PAGE_MARGIN: f32 = 24.0;
 /// Pages rasterised per frame at most, so scrolling stays responsive.
@@ -155,18 +157,28 @@ impl SignerApp {
     // ---------------------------------------------------------------- actions
 
     pub(crate) fn show_error(&mut self, title: impl Into<String>, message: impl Into<String>) {
-        self.error = Some(ErrorPopup { title: title.into(), message: message.into() });
+        self.error = Some(ErrorPopup {
+            title: title.into(),
+            message: message.into(),
+        });
     }
 
     fn open_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().set_title("Open PDF").add_filter("PDF", &["pdf"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new()
+            .set_title("Open PDF")
+            .add_filter("PDF", &["pdf"])
+            .pick_file()
+        {
             self.open_path(p);
         }
     }
 
     pub(crate) fn open_path(&mut self, path: PathBuf) {
         let Ok(pdfium) = self.pdfium else {
-            self.show_error("PDFium library not found", "Load the PDFium library before opening documents.");
+            self.show_error(
+                "PDFium library not found",
+                "Load the PDFium library before opening documents.",
+            );
             return;
         };
         match Document::open(pdfium, path) {
@@ -177,7 +189,11 @@ impl SignerApp {
 
     fn install_document(&mut self, doc: Document, message: Option<String>) {
         self.status = message.unwrap_or_else(|| match &doc.report {
-            Ok(r) if r.signatures.is_empty() => format!("Opened {} ({} pages, unsigned).", doc.file_name(), doc.page_count()),
+            Ok(r) if r.signatures.is_empty() => format!(
+                "Opened {} ({} pages, unsigned).",
+                doc.file_name(),
+                doc.page_count()
+            ),
             Ok(r) => format!(
                 "Opened {} ({} pages, {} signature(s)).",
                 doc.file_name(),
@@ -187,7 +203,10 @@ impl SignerApp {
             Err(_) => format!("Opened {}.", doc.file_name()),
         });
         if let Err(reason) = &doc.signable {
-            self.error = Some(ErrorPopup { title: "This PDF cannot be signed".into(), message: reason.clone() });
+            self.error = Some(ErrorPopup {
+                title: "This PDF cannot be signed".into(),
+                message: reason.clone(),
+            });
         }
         self.doc = Some(doc);
         self.placement = None;
@@ -199,7 +218,10 @@ impl SignerApp {
 
     fn locate_pdfium(&mut self) {
         let lib = pdfium_loader::library_file_name();
-        if let Some(p) = rfd::FileDialog::new().set_title(format!("Locate {lib}")).pick_file() {
+        if let Some(p) = rfd::FileDialog::new()
+            .set_title(format!("Locate {lib}"))
+            .pick_file()
+        {
             match guarded(|| pdfium_loader::bind_path(&p)).and_then(|r| r) {
                 Ok(pdfium) => {
                     self.pdfium = Ok(pdfium);
@@ -226,7 +248,9 @@ impl SignerApp {
                         self.unlock(false);
                     }
                 }
-                Err(e) => self.show_error("Cannot read certificate", format!("{}\n\n{e}", p.display())),
+                Err(e) => {
+                    self.show_error("Cannot read certificate", format!("{}\n\n{e}", p.display()))
+                }
             }
         }
     }
@@ -235,7 +259,10 @@ impl SignerApp {
     pub(crate) fn unlock(&mut self, report_errors: bool) -> bool {
         let Some(bytes) = &self.p12_bytes else {
             if report_errors {
-                self.show_error("No certificate", "Load a .p12 or .pfx file first, or generate a test certificate.");
+                self.show_error(
+                    "No certificate",
+                    "Load a .p12 or .pfx file first, or generate a test certificate.",
+                );
             }
             return false;
         };
@@ -288,7 +315,12 @@ impl SignerApp {
             (true, _) => (0, None),
             (false, Some(p)) => (
                 p.page,
-                Some(SignatureRect { x: p.rect[0], y: p.rect[1], width: p.rect[2] - p.rect[0], height: p.rect[3] - p.rect[1] }),
+                Some(SignatureRect {
+                    x: p.rect[0],
+                    y: p.rect[1],
+                    width: p.rect[2] - p.rect[0],
+                    height: p.rect[3] - p.rect[1],
+                }),
             ),
             (false, None) => {
                 self.placing_hint = true;
@@ -299,7 +331,11 @@ impl SignerApp {
                 return;
             }
         };
-        let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
+        let stem = doc
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
         let dir = doc.path.parent().map(Path::to_path_buf);
         let mut dialog = rfd::FileDialog::new()
             .set_title("Save signed PDF")
@@ -308,7 +344,9 @@ impl SignerApp {
         if let Some(d) = dir {
             dialog = dialog.set_directory(d);
         }
-        let Some(out_path) = dialog.save_file() else { return };
+        let Some(out_path) = dialog.save_file() else {
+            return;
+        };
         self.sign_to(out_path, page, rect);
     }
 
@@ -333,15 +371,34 @@ impl SignerApp {
             Err(p) => return self.show_error("Signing failed", p),
         };
         if let Err(e) = write_atomic(&out_path, &outcome.pdf) {
-            return self.show_error("Could not save the signed PDF", format!("{}\n\n{e}", out_path.display()));
+            return self.show_error(
+                "Could not save the signed PDF",
+                format!("{}\n\n{e}", out_path.display()),
+            );
         }
-        let kind = if outcome.certified { "Certified (DocMDP P=2)" } else { "Approval signature added" };
-        let pdfium = *self.pdfium.as_ref().expect("a document is open, so PDFium is loaded");
+        let kind = if outcome.certified {
+            "Certified (DocMDP P=2)"
+        } else {
+            "Approval signature added"
+        };
+        let pdfium = *self
+            .pdfium
+            .as_ref()
+            .expect("a document is open, so PDFium is loaded");
         match Document::from_bytes(pdfium, out_path.clone(), outcome.pdf) {
             Ok(new_doc) => {
-                let msg = format!("{kind}: saved {}.", out_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                let msg = format!(
+                    "{kind}: saved {}.",
+                    out_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                );
                 self.install_document(new_doc, Some(msg));
-                self.selected_sig = self.doc.as_ref().map(|d| d.signature_count().saturating_sub(1));
+                self.selected_sig = self
+                    .doc
+                    .as_ref()
+                    .map(|d| d.signature_count().saturating_sub(1));
             }
             Err(e) => self.show_error(e.title, e.message),
         }
@@ -386,7 +443,9 @@ impl SignerApp {
     }
 
     fn finish_keygen(&mut self, p12: Vec<u8>) {
-        let Some(form) = self.keygen.take() else { return };
+        let Some(form) = self.keygen.take() else {
+            return;
+        };
         let file_name = format!("{}.p12", sanitize_file_name(&form.cn));
         let Some(path) = rfd::FileDialog::new()
             .set_title("Save test certificate")
@@ -395,18 +454,32 @@ impl SignerApp {
             .save_file()
         else {
             // Keep the form so the user can save again.
-            self.keygen = Some(KeygenForm { working: None, ..form });
+            self.keygen = Some(KeygenForm {
+                working: None,
+                ..form
+            });
             return;
         };
         if let Err(e) = std::fs::write(&path, &p12) {
-            self.keygen = Some(KeygenForm { working: None, ..form });
-            return self.show_error("Could not save certificate", format!("{}\n\n{e}", path.display()));
+            self.keygen = Some(KeygenForm {
+                working: None,
+                ..form
+            });
+            return self.show_error(
+                "Could not save certificate",
+                format!("{}\n\n{e}", path.display()),
+            );
         }
         self.p12_path = Some(path.clone());
         self.p12_bytes = Some(p12);
         self.password = form.password;
         if self.unlock(true) {
-            self.status = format!("Generated and loaded test certificate {}.", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            self.status = format!(
+                "Generated and loaded test certificate {}.",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            );
         }
     }
 
@@ -420,7 +493,11 @@ impl SignerApp {
                 cmd && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
                 cmd && i.key_pressed(Key::Minus),
                 cmd && i.key_pressed(Key::Num0),
-                i.raw.dropped_files.first().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()),
+                i.raw
+                    .dropped_files
+                    .first()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty()),
             )
         });
         if open {
@@ -438,7 +515,10 @@ impl SignerApp {
         if let Some(p) = dropped {
             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
                 self.open_path(p);
-            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("p12") || e.eq_ignore_ascii_case("pfx")) {
+            } else if p
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("p12") || e.eq_ignore_ascii_case("pfx"))
+            {
                 if let Ok(b) = std::fs::read(&p) {
                     self.p12_path = Some(p);
                     self.p12_bytes = Some(b);
@@ -452,16 +532,29 @@ impl SignerApp {
         self.fit_width = false;
         let cur = self.zoom;
         self.zoom = if dir > 0 {
-            ZOOM_STEPS.iter().copied().find(|z| *z > cur + 0.001).unwrap_or(*ZOOM_STEPS.last().unwrap())
+            ZOOM_STEPS
+                .iter()
+                .copied()
+                .find(|z| *z > cur + 0.001)
+                .unwrap_or(*ZOOM_STEPS.last().unwrap())
         } else {
-            ZOOM_STEPS.iter().rev().copied().find(|z| *z < cur - 0.001).unwrap_or(ZOOM_STEPS[0])
+            ZOOM_STEPS
+                .iter()
+                .rev()
+                .copied()
+                .find(|z| *z < cur - 0.001)
+                .unwrap_or(ZOOM_STEPS[0])
         };
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if ui.button(RichText::new("Open PDF...").strong()).on_hover_text("Ctrl/Cmd + O").clicked() {
+            if ui
+                .button(RichText::new("Open PDF...").strong())
+                .on_hover_text("Ctrl/Cmd + O")
+                .clicked()
+            {
                 self.open_dialog();
             }
             if self.pdfium.is_err() && ui.button("Locate PDFium...").clicked() {
@@ -470,7 +563,9 @@ impl SignerApp {
             if let Some(doc) = &self.doc {
                 ui.separator();
                 ui.label(RichText::new(doc.file_name()).strong());
-                ui.label(RichText::new(format!("{} page(s)", doc.page_count())).color(theme::MUTED));
+                ui.label(
+                    RichText::new(format!("{} page(s)", doc.page_count())).color(theme::MUTED),
+                );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.doc.is_none() {
@@ -491,13 +586,15 @@ impl SignerApp {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(6.0);
-            self.signatures_section(ui);
-            ui.add_space(14.0);
-            self.sign_section(ui);
-            ui.add_space(10.0);
-        });
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                self.signatures_section(ui);
+                ui.add_space(14.0);
+                self.sign_section(ui);
+                ui.add_space(10.0);
+            });
     }
 
     fn signatures_section(&mut self, ui: &mut Ui) {
@@ -512,16 +609,33 @@ impl SignerApp {
                 theme::banner(ui, theme::WARN, "Signatures could not be verified", e);
             }
             Ok(r) if r.signatures.is_empty() => {
-                theme::banner(ui, theme::MUTED, "Unsigned document", "This PDF has no digital signatures yet.");
+                theme::banner(
+                    ui,
+                    theme::MUTED,
+                    "Unsigned document",
+                    "This PDF has no digital signatures yet.",
+                );
             }
             Ok(r) => {
-                let bad = r.signatures.iter().filter(|s| s.status != SignatureStatus::Valid).count();
+                let bad = r
+                    .signatures
+                    .iter()
+                    .filter(|s| s.status != SignatureStatus::Valid)
+                    .count();
                 if bad == 0 {
                     let detail = match r.docmdp_permission {
-                        Some(p) => format!("Certified, DocMDP P={p}: {}.", signer_core::verify::docmdp_label(p)),
+                        Some(p) => format!(
+                            "Certified, DocMDP P={p}: {}.",
+                            signer_core::verify::docmdp_label(p)
+                        ),
                         None => "No changes since signing that invalidate a signature.".into(),
                     };
-                    theme::banner(ui, theme::OK, &format!("All {} signature(s) valid", r.signatures.len()), &detail);
+                    theme::banner(
+                        ui,
+                        theme::OK,
+                        &format!("All {} signature(s) valid", r.signatures.len()),
+                        &detail,
+                    );
                 } else {
                     theme::banner(
                         ui,
@@ -549,14 +663,23 @@ impl SignerApp {
         }
         ui.add_space(6.0);
         let can_add = doc.signable.is_ok() && !doc.is_locked();
-        let resp = ui.add_enabled(can_add, egui::Button::new("Add new signature").min_size(vec2(ui.available_width(), 28.0)));
+        let resp = ui.add_enabled(
+            can_add,
+            egui::Button::new("Add new signature").min_size(vec2(ui.available_width(), 28.0)),
+        );
         if resp.clicked() {
             self.placing_hint = true;
             self.invisible = false;
             self.status = "Drag a rectangle on any page to place the new signature.".into();
         }
         if doc.is_locked() {
-            ui.label(RichText::new("Certified with \"no changes allowed\": no further signatures can be added.").color(theme::BAD).small());
+            ui.label(
+                RichText::new(
+                    "Certified with \"no changes allowed\": no further signatures can be added.",
+                )
+                .color(theme::BAD)
+                .small(),
+            );
         }
     }
 
@@ -565,7 +688,11 @@ impl SignerApp {
         let has_doc = self.doc.is_some();
 
         // Certificate
-        ui.label(RichText::new("Signing certificate").color(theme::MUTED).small());
+        ui.label(
+            RichText::new("Signing certificate")
+                .color(theme::MUTED)
+                .small(),
+        );
         ui.horizontal(|ui| {
             if ui.button("Load .p12 / .pfx...").clicked() {
                 self.load_p12_dialog();
@@ -575,22 +702,34 @@ impl SignerApp {
             }
         });
         if let Some(p) = &self.p12_path {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            ui.label(RichText::new(name).monospace().small()).on_hover_text(p.display().to_string());
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.label(RichText::new(name).monospace().small())
+                .on_hover_text(p.display().to_string());
         }
         ui.add_space(4.0);
         ui.label(RichText::new("Password").color(theme::MUTED).small());
         let mut unlock_now = false;
         ui.horizontal(|ui| {
             let w = ui.available_width() - 72.0;
-            let resp = ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(w).hint_text("Certificate password"));
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.password)
+                    .password(true)
+                    .desired_width(w)
+                    .hint_text("Certificate password"),
+            );
             if resp.changed() {
                 self.identity = None;
             }
             if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 unlock_now = true;
             }
-            if ui.add_enabled(self.p12_bytes.is_some(), egui::Button::new("Unlock")).clicked() {
+            if ui
+                .add_enabled(self.p12_bytes.is_some(), egui::Button::new("Unlock"))
+                .clicked()
+            {
                 unlock_now = true;
             }
         });
@@ -604,10 +743,18 @@ impl SignerApp {
                     text.push_str(&format!(", {o}"));
                 }
                 ui.label(RichText::new(text).color(theme::OK).strong());
-                ui.label(RichText::new(format!("Certificate valid until {}", id.not_after)).color(theme::MUTED).small());
+                ui.label(
+                    RichText::new(format!("Certificate valid until {}", id.not_after))
+                        .color(theme::MUTED)
+                        .small(),
+                );
             }
             None if self.p12_bytes.is_some() => {
-                ui.label(RichText::new("Enter the password and press Unlock.").color(theme::MUTED).small());
+                ui.label(
+                    RichText::new("Enter the password and press Unlock.")
+                        .color(theme::MUTED)
+                        .small(),
+                );
             }
             None => {}
         }
@@ -616,37 +763,54 @@ impl SignerApp {
         for (label, value, hint) in [
             ("Reason", &mut self.reason, "e.g. I approve this document"),
             ("Location", &mut self.location, "e.g. Berlin, Germany"),
-            ("Contact (optional)", &mut self.contact, "e.g. e-mail or phone"),
+            (
+                "Contact (optional)",
+                &mut self.contact,
+                "e.g. e-mail or phone",
+            ),
         ] {
             ui.label(RichText::new(label).color(theme::MUTED).small());
-            ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            );
             ui.add_space(2.0);
         }
 
         ui.add_space(8.0);
         ui.label(RichText::new("Placement").color(theme::MUTED).small());
-        ui.checkbox(&mut self.invisible, "Invisible signature (no box on the page)");
+        ui.checkbox(
+            &mut self.invisible,
+            "Invisible signature (no box on the page)",
+        );
         if !self.invisible {
             match self.placement {
                 Some(p) => {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!(
-                            "Page {}  x {:.1}  y {:.1}  {:.0} x {:.0} pt",
-                            p.page + 1,
-                            p.rect[0],
-                            p.rect[1],
-                            p.rect[2] - p.rect[0],
-                            p.rect[3] - p.rect[1]
-                        ))
-                        .monospace()
-                        .small());
+                        ui.label(
+                            RichText::new(format!(
+                                "Page {}  x {:.1}  y {:.1}  {:.0} x {:.0} pt",
+                                p.page + 1,
+                                p.rect[0],
+                                p.rect[1],
+                                p.rect[2] - p.rect[0],
+                                p.rect[3] - p.rect[1]
+                            ))
+                            .monospace()
+                            .small(),
+                        );
                         if ui.small_button("Clear").clicked() {
                             self.placement = None;
                         }
                     });
                 }
                 None => {
-                    ui.label(RichText::new("Drag a rectangle on any page to place the signature.").color(theme::ACCENT).small());
+                    ui.label(
+                        RichText::new("Drag a rectangle on any page to place the signature.")
+                            .color(theme::ACCENT)
+                            .small(),
+                    );
                 }
             }
         }
@@ -670,20 +834,39 @@ impl SignerApp {
         let ready = has_doc
             && self.p12_bytes.is_some()
             && (self.invisible || self.placement.is_some())
-            && self.doc.as_ref().is_some_and(|d| d.signable.is_ok() && !d.is_locked());
-        let button = egui::Button::new(RichText::new("Sign & Save PDF").strong().color(Color32::WHITE).size(15.0))
-            .fill(if ready { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.45) })
-            .min_size(vec2(ui.available_width(), 36.0));
+            && self
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.signable.is_ok() && !d.is_locked());
+        let button = egui::Button::new(
+            RichText::new("Sign & Save PDF")
+                .strong()
+                .color(Color32::WHITE)
+                .size(15.0),
+        )
+        .fill(if ready {
+            theme::ACCENT
+        } else {
+            theme::ACCENT.gamma_multiply(0.45)
+        })
+        .min_size(vec2(ui.available_width(), 36.0));
         let resp = ui.add_enabled(has_doc, button);
         if resp.clicked() {
             if self.p12_bytes.is_none() {
-                self.show_error("No certificate", "Load a .p12 or .pfx file first, or use \"Generate Test Cert\" to create one.");
+                self.show_error(
+                    "No certificate",
+                    "Load a .p12 or .pfx file first, or use \"Generate Test Cert\" to create one.",
+                );
             } else {
                 self.sign_and_save();
             }
         }
         if !has_doc {
-            ui.label(RichText::new("Open a PDF to sign it.").color(theme::MUTED).small());
+            ui.label(
+                RichText::new("Open a PDF to sign it.")
+                    .color(theme::MUTED)
+                    .small(),
+            );
         }
     }
 
@@ -714,7 +897,15 @@ impl SignerApp {
                 ui.allocate_ui(vec2(ui.available_width().min(640.0), 200.0), |ui| {
                     egui::CollapsingHeader::new("Locations searched").show(ui, |ui| {
                         for line in e.lines().filter(|l| l.trim_start().starts_with("- ")) {
-                            ui.add(egui::Label::new(RichText::new(line.trim()).monospace().small().color(theme::MUTED)).wrap());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line.trim())
+                                        .monospace()
+                                        .small()
+                                        .color(theme::MUTED),
+                                )
+                                .wrap(),
+                            );
                         }
                     });
                 });
@@ -726,26 +917,43 @@ impl SignerApp {
                 ui.add_space(ui.available_height() * 0.3);
                 ui.heading(RichText::new("PDF Signer").size(28.0));
                 ui.add_space(6.0);
-                ui.label(RichText::new("PAdES certificate signatures for PDF documents").color(theme::MUTED));
+                ui.label(
+                    RichText::new("PAdES certificate signatures for PDF documents")
+                        .color(theme::MUTED),
+                );
                 ui.add_space(18.0);
-                if ui.add(egui::Button::new(RichText::new("Open PDF...").size(16.0)).min_size(vec2(160.0, 36.0))).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Open PDF...").size(16.0))
+                            .min_size(vec2(160.0, 36.0)),
+                    )
+                    .clicked()
+                {
                     self.open_dialog();
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new("or drop a PDF file onto this window").color(theme::MUTED).small());
+                ui.label(
+                    RichText::new("or drop a PDF file onto this window")
+                        .color(theme::MUTED)
+                        .small(),
+                );
             });
             return;
         };
 
         let ctx = ui.ctx().clone();
         let ppp = ctx.pixels_per_point();
-        let max_w = (0..doc.page_count()).map(|i| doc.display_size(i).0).fold(1.0, f32::max);
+        let max_w = (0..doc.page_count())
+            .map(|i| doc.display_size(i).0)
+            .fold(1.0, f32::max);
         if self.fit_width {
             let avail = ui.available_width() - 2.0 * PAGE_MARGIN - 16.0;
             self.zoom = (avail / max_w).clamp(0.25, 4.0);
         }
         let zoom = self.zoom;
-        let total_h: f32 = (0..doc.page_count()).map(|i| doc.display_size(i).1 * zoom).sum::<f32>()
+        let total_h: f32 = (0..doc.page_count())
+            .map(|i| doc.display_size(i).1 * zoom)
+            .sum::<f32>()
             + PAGE_GAP * (doc.page_count().saturating_sub(1)) as f32
             + 2.0 * PAGE_MARGIN;
         let content_w = (max_w * zoom + 2.0 * PAGE_MARGIN).max(ui.available_width());
@@ -753,7 +961,10 @@ impl SignerApp {
         let mut area = egui::ScrollArea::both()
             .id_salt("pages")
             .auto_shrink([false, false])
-            .scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..egui::scroll_area::ScrollSource::ALL });
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: egui::scroll_area::DragScroll::Never,
+                ..egui::scroll_area::ScrollSource::ALL
+            });
         if let Some(y) = self.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
         }
@@ -774,7 +985,11 @@ impl SignerApp {
             let origin = ui.max_rect().min;
             let mut budget = RENDER_BUDGET;
             let mut y = PAGE_MARGIN;
-            let sigs: Vec<SignatureInfo> = doc.report.as_ref().map(|r| r.signatures.clone()).unwrap_or_default();
+            let sigs: Vec<SignatureInfo> = doc
+                .report
+                .as_ref()
+                .map(|r| r.signatures.clone())
+                .unwrap_or_default();
 
             for page in 0..doc.page_count() {
                 let (pw, ph) = doc.display_size(page);
@@ -789,21 +1004,43 @@ impl SignerApp {
                 let painter = ui.painter_at(rect.expand(12.0));
 
                 // Shadow and paper
-                painter.rect_filled(rect.translate(vec2(0.0, 2.0)).expand(2.0), CornerRadius::same(3), Color32::from_black_alpha(28));
+                painter.rect_filled(
+                    rect.translate(vec2(0.0, 2.0)).expand(2.0),
+                    CornerRadius::same(3),
+                    Color32::from_black_alpha(28),
+                );
                 painter.rect_filled(rect, CornerRadius::ZERO, Color32::WHITE);
 
                 if !doc.has_texture(page, zoom) && budget > 0 {
                     budget -= 1;
                     doc.render(&ctx, page, zoom, ppp);
                 }
-                let tex = doc.cached_texture(page, zoom).or_else(|| doc.any_texture(page)).map(|t| t.id());
+                let tex = doc
+                    .cached_texture(page, zoom)
+                    .or_else(|| doc.any_texture(page))
+                    .map(|t| t.id());
                 match tex {
                     Some(id) => {
-                        painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        painter.image(
+                            id,
+                            rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
                     }
                     None => {
-                        let msg = doc.render_errors.get(&page).cloned().unwrap_or_else(|| "Rendering...".into());
-                        painter.text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(13.0), theme::MUTED);
+                        let msg = doc
+                            .render_errors
+                            .get(&page)
+                            .cloned()
+                            .unwrap_or_else(|| "Rendering...".into());
+                        painter.text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            msg,
+                            FontId::proportional(13.0),
+                            theme::MUTED,
+                        );
                     }
                 }
                 if !doc.has_texture(page, zoom) {
@@ -811,26 +1048,37 @@ impl SignerApp {
                 }
 
                 let geom = doc.pages[page];
-                let to_screen = |u: f64, v: f64| -> Pos2 { rect.min + vec2(u as f32 * zoom, v as f32 * zoom) };
+                let to_screen =
+                    |u: f64, v: f64| -> Pos2 { rect.min + vec2(u as f32 * zoom, v as f32 * zoom) };
 
                 // Existing signature widgets
                 for (i, s) in sigs.iter().enumerate() {
-                    let (Some(p), Some(r)) = (s.page, s.rect) else { continue };
+                    let (Some(p), Some(r)) = (s.page, s.rect) else {
+                        continue;
+                    };
                     if p as usize != page {
                         continue;
                     }
                     let (u, v, w, h) = geom.user_rect_to_display(r);
                     let srect = Rect::from_min_max(to_screen(u, v), to_screen(u + w, v + h));
                     let color = theme::status_color(s.status);
-                    let resp = ui.interact(srect, ui.scope_id().with(("sig-widget", i)), Sense::click());
+                    let resp =
+                        ui.interact(srect, ui.scope_id().with(("sig-widget", i)), Sense::click());
                     let emphasized = selected_sig == Some(i) || resp.hovered();
                     if emphasized {
-                        painter.rect_filled(srect, CornerRadius::same(2), color.gamma_multiply(0.10));
+                        painter.rect_filled(
+                            srect,
+                            CornerRadius::same(2),
+                            color.gamma_multiply(0.10),
+                        );
                     }
                     painter.rect_stroke(
                         srect.expand(2.0),
                         CornerRadius::same(3),
-                        Stroke::new(if emphasized { 2.0 } else { 1.0 }, color.gamma_multiply(if emphasized { 1.0 } else { 0.6 })),
+                        Stroke::new(
+                            if emphasized { 2.0 } else { 1.0 },
+                            color.gamma_multiply(if emphasized { 1.0 } else { 0.6 }),
+                        ),
                         StrokeKind::Outside,
                     );
                     if resp.clicked() {
@@ -847,18 +1095,26 @@ impl SignerApp {
 
                 // Placement interaction
                 if can_place {
-                    let resp = ui.interact(rect, ui.scope_id().with(("page-drag", page)), Sense::drag());
+                    let resp =
+                        ui.interact(rect, ui.scope_id().with(("page-drag", page)), Sense::drag());
                     if resp.hovered() {
                         ctx.set_cursor_icon(CursorIcon::Crosshair);
                     }
                     let to_disp = |pos: Pos2| -> (f64, f64) {
                         let p = (pos - rect.min) / zoom;
-                        (f64::from(p.x).clamp(0.0, f64::from(pw)), f64::from(p.y).clamp(0.0, f64::from(ph)))
+                        (
+                            f64::from(p.x).clamp(0.0, f64::from(pw)),
+                            f64::from(p.y).clamp(0.0, f64::from(ph)),
+                        )
                     };
                     if resp.drag_started() {
                         if let Some(pos) = resp.interact_pointer_pos() {
                             let d = to_disp(pos);
-                            drag = Some(Drag { page, start: d, current: d });
+                            drag = Some(Drag {
+                                page,
+                                start: d,
+                                current: d,
+                            });
                         }
                     }
                     if resp.dragged() {
@@ -871,15 +1127,27 @@ impl SignerApp {
                     if resp.drag_stopped() {
                         if let Some(d) = drag.take().filter(|d| d.page == page) {
                             let (u0, v0) = (d.start.0.min(d.current.0), d.start.1.min(d.current.1));
-                            let (w, h) = ((d.start.0 - d.current.0).abs(), (d.start.1 - d.current.1).abs());
+                            let (w, h) = (
+                                (d.start.0 - d.current.0).abs(),
+                                (d.start.1 - d.current.1).abs(),
+                            );
                             if w >= MIN_BOX.0 && h >= MIN_BOX.1 {
-                                new_placement = Some(Placement { page, rect: geom.display_rect_to_user(u0, v0, w, h) });
+                                new_placement = Some(Placement {
+                                    page,
+                                    rect: geom.display_rect_to_user(u0, v0, w, h),
+                                });
                             } else if w < 3.0 && h < 3.0 {
                                 // A click: drop a default-sized box centred on the pointer.
-                                let (bw, bh) = (220.0f64.min(f64::from(pw) - 4.0), 64.0f64.min(f64::from(ph) - 4.0));
+                                let (bw, bh) = (
+                                    220.0f64.min(f64::from(pw) - 4.0),
+                                    64.0f64.min(f64::from(ph) - 4.0),
+                                );
                                 let u = (d.start.0 - bw / 2.0).clamp(0.0, f64::from(pw) - bw);
                                 let v = (d.start.1 - bh / 2.0).clamp(0.0, f64::from(ph) - bh);
-                                new_placement = Some(Placement { page, rect: geom.display_rect_to_user(u, v, bw, bh) });
+                                new_placement = Some(Placement {
+                                    page,
+                                    rect: geom.display_rect_to_user(u, v, bw, bh),
+                                });
                             }
                         }
                     }
@@ -917,7 +1185,11 @@ impl SignerApp {
                     vec2(360.0, 30.0),
                 );
                 let painter = ui.painter();
-                painter.rect_filled(hint, CornerRadius::same(15), theme::ACCENT.gamma_multiply(0.92));
+                painter.rect_filled(
+                    hint,
+                    CornerRadius::same(15),
+                    theme::ACCENT.gamma_multiply(0.92),
+                );
                 painter.text(
                     hint.center(),
                     Align2::CENTER_CENTER,
@@ -943,7 +1215,11 @@ impl SignerApp {
             );
         }
         if let Some(i) = clicked_sig {
-            self.selected_sig = if self.selected_sig == Some(i) { None } else { Some(i) };
+            self.selected_sig = if self.selected_sig == Some(i) {
+                None
+            } else {
+                Some(i)
+            };
         }
     }
 
@@ -955,14 +1231,23 @@ impl SignerApp {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 12.0, theme::BAD);
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", FontId::proportional(16.0), Color32::WHITE);
+                ui.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    "!",
+                    FontId::proportional(16.0),
+                    Color32::WHITE,
+                );
                 ui.heading(&err.title);
             });
             ui.add_space(8.0);
             ui.label(&err.message);
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new("OK").min_size(vec2(80.0, 26.0))).clicked() {
+                if ui
+                    .add(egui::Button::new("OK").min_size(vec2(80.0, 26.0)))
+                    .clicked()
+                {
                     close = true;
                 }
             });
@@ -980,7 +1265,9 @@ impl SignerApp {
                 match rx.try_recv() {
                     Ok(r) => finished = Some(r),
                     Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint(),
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => finished = Some(Err("key generation stopped unexpectedly".into())),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        finished = Some(Err("key generation stopped unexpectedly".into()))
+                    }
                 }
             }
         }
@@ -1086,16 +1373,28 @@ impl eframe::App for SignerApp {
         }
 
         egui::Panel::top("toolbar")
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 8)))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
             .show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
+            )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&self.status).color(theme::MUTED).small());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(id) = &self.identity {
-                            ui.label(RichText::new(format!("Signing as {}", id.common_name)).small().color(theme::OK));
+                            ui.label(
+                                RichText::new(format!("Signing as {}", id.common_name))
+                                    .small()
+                                    .color(theme::OK),
+                            );
                         }
                     });
                 });
@@ -1104,7 +1403,11 @@ impl eframe::App for SignerApp {
             .resizable(true)
             .default_size(360.0)
             .size_range(300.0..=520.0)
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(14, 8)))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
             .show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::CANVAS))
@@ -1130,30 +1433,68 @@ fn paint_appearance_preview(
 ) {
     let lines = text.lines();
     let lay = appearance::layout(w_pt, h_pt, &lines);
-    painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(246, 248, 253).gamma_multiply(if live { 0.85 } else { 0.96 }));
-    let accent = Rect::from_min_size(rect.min, vec2(lay.accent_width as f32 * zoom, rect.height()));
+    painter.rect_filled(
+        rect,
+        CornerRadius::ZERO,
+        Color32::from_rgb(246, 248, 253).gamma_multiply(if live { 0.85 } else { 0.96 }),
+    );
+    let accent = Rect::from_min_size(
+        rect.min,
+        vec2(lay.accent_width as f32 * zoom, rect.height()),
+    );
     painter.rect_filled(accent, CornerRadius::ZERO, Color32::from_rgb(42, 74, 156));
-    painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_rgb(61, 90, 164)), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, Color32::from_rgb(61, 90, 164)),
+        StrokeKind::Inside,
+    );
     if w_pt >= MIN_BOX.0 && h_pt >= MIN_BOX.1 {
         let painter = painter.with_clip_rect(rect);
         for (i, (line, (x, y))) in lay.lines.iter().zip(&lay.baselines).enumerate() {
             let size = (lay.font_size as f32 * zoom).max(1.0);
             let baseline = rect.min + vec2(*x as f32 * zoom, (h_pt - *y) as f32 * zoom);
-            let color = if i == 0 { Color32::from_rgb(26, 42, 87) } else { Color32::from_rgb(51, 56, 69) };
-            let font = if i == 0 { FontId::new(size, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(size) };
-            painter.text(baseline + vec2(0.0, size * 0.22), Align2::LEFT_BOTTOM, line, font, color);
+            let color = if i == 0 {
+                Color32::from_rgb(26, 42, 87)
+            } else {
+                Color32::from_rgb(51, 56, 69)
+            };
+            let font = if i == 0 {
+                FontId::new(size, egui::FontFamily::Name("bold".into()))
+            } else {
+                FontId::proportional(size)
+            };
+            painter.text(
+                baseline + vec2(0.0, size * 0.22),
+                Align2::LEFT_BOTTOM,
+                line,
+                font,
+                color,
+            );
         }
     }
     if live {
-        painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.5, theme::ACCENT), StrokeKind::Outside);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.5, theme::ACCENT),
+            StrokeKind::Outside,
+        );
     }
 }
 
 fn signature_card(ui: &mut Ui, index: usize, s: &SignatureInfo, selected: bool) -> bool {
     let color = theme::status_color(s.status);
     let frame = egui::Frame::new()
-        .fill(if selected { color.gamma_multiply(0.07) } else { Color32::WHITE })
-        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { color } else { theme::BORDER }))
+        .fill(if selected {
+            color.gamma_multiply(0.07)
+        } else {
+            Color32::WHITE
+        })
+        .stroke(Stroke::new(
+            if selected { 1.5 } else { 1.0 },
+            if selected { color } else { theme::BORDER },
+        ))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::same(10));
     let inner = frame.show(ui, |ui| {
@@ -1164,13 +1505,21 @@ fn signature_card(ui: &mut Ui, index: usize, s: &SignatureInfo, selected: bool) 
                 theme::pill(ui, &format!("Certified P={p}"), theme::ACCENT);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!("#{}", index + 1)).color(theme::MUTED).small());
+                ui.label(
+                    RichText::new(format!("#{}", index + 1))
+                        .color(theme::MUTED)
+                        .small(),
+                );
             });
         });
         ui.add_space(2.0);
         ui.label(RichText::new(&s.signer_cn).strong().size(14.0));
         if let Some(t) = &s.signing_time {
-            ui.label(RichText::new(t.replace('T', " ").replace('Z', " UTC")).color(theme::MUTED).small());
+            ui.label(
+                RichText::new(t.replace('T', " ").replace('Z', " UTC"))
+                    .color(theme::MUTED)
+                    .small(),
+            );
         }
         if let Some(r) = &s.reason {
             ui.label(RichText::new(format!("Reason: {r}")).small());
@@ -1191,7 +1540,11 @@ fn signature_card(ui: &mut Ui, index: usize, s: &SignatureInfo, selected: bool) 
             }
         }
     });
-    inner.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked()
+    inner
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn chrono_now_iso() -> String {
@@ -1203,7 +1556,12 @@ fn chrono_now_iso() -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
 }
 
 /// Howard Hinnant's days-to-civil algorithm.
@@ -1224,10 +1582,20 @@ fn sanitize_file_name(s: &str) -> String {
     let cleaned: String = s
         .trim()
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let cleaned = cleaned.trim().replace(' ', "-");
-    if cleaned.is_empty() { "certificate".into() } else { cleaned }
+    if cleaned.is_empty() {
+        "certificate".into()
+    } else {
+        cleaned
+    }
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {

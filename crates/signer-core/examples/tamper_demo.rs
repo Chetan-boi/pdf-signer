@@ -27,7 +27,9 @@ fn main() {
     for page_id in doc.get_pages().values() {
         for cid in doc.get_page_contents(*page_id) {
             if let Ok(Object::Stream(s)) = doc.get_object(cid) {
-                let data = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
+                let data = s
+                    .decompressed_content()
+                    .unwrap_or_else(|_| s.content.clone());
                 if data.windows(args[3].len()).any(|w| w == args[3].as_bytes()) {
                     target = Some((cid, data));
                     break;
@@ -39,20 +41,33 @@ fn main() {
         }
     }
     let (cid, data) = target.expect("text not found in any content stream");
-    let replaced = String::from_utf8_lossy(&data).replacen(&args[3], &args[4], 1).into_bytes();
+    let replaced = String::from_utf8_lossy(&data)
+        .replacen(&args[3], &args[4], 1)
+        .into_bytes();
 
     let mut out = signed.clone();
     if out.last() != Some(&b'\n') {
         out.push(b'\n');
     }
     let off = out.len();
-    write!(out, "{} {} obj\n", cid.0, cid.1).unwrap();
-    serialize(&mut out, &Object::Stream(Stream::new(lopdf::Dictionary::new(), replaced)));
+    writeln!(out, "{} {} obj", cid.0, cid.1).unwrap();
+    serialize(
+        &mut out,
+        &Object::Stream(Stream::new(lopdf::Dictionary::new(), replaced)),
+    );
     out.extend_from_slice(b"\nendobj\n");
     let xref = out.len();
     let prev = last_startxref(&signed).expect("startxref");
-    let size = doc.trailer.get(b"Size").and_then(Object::as_i64).expect("Size");
-    let root = doc.trailer.get(b"Root").and_then(Object::as_reference).expect("Root");
+    let size = doc
+        .trailer
+        .get(b"Size")
+        .and_then(Object::as_i64)
+        .expect("Size");
+    let root = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .expect("Root");
     write!(
         out,
         "xref\n{} 1\n{:010} {:05} n\r\ntrailer\n<</Size {size}/Root {} {} R/Prev {prev}>>\nstartxref\n{xref}\n%%EOF\n",
@@ -60,5 +75,8 @@ fn main() {
     )
     .unwrap();
     std::fs::write(&args[2], out).expect("write output");
-    println!("Replaced \"{}\" with \"{}\" in an unsigned revision -> {}", args[3], args[4], args[2]);
+    println!(
+        "Replaced \"{}\" with \"{}\" in an unsigned revision -> {}",
+        args[3], args[4], args[2]
+    );
 }

@@ -1,5 +1,6 @@
 [package]
 name = "signer-gui"
+description = "Desktop PAdES PDF signer (egui + PDFium)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,3 +17,10 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 [features]
 # Scripted scenarios used to capture the README screenshots.
 screenshots = ["dep:image"]
+
+[[bin]]
+name = "pdf-signer-gui"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

@@ -7,8 +7,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use signer_core::{
-    generate_self_signed_p12, sign_pdf, verify_pdf_with_trust, CertifyMode, KeyAlgorithm, KeygenOptions,
-    SignRequest, SignatureRect, SignatureStatus, SigningIdentity,
+    generate_self_signed_p12, sign_pdf, verify_pdf_with_trust, CertifyMode, KeyAlgorithm,
+    KeygenOptions, SignRequest, SignatureRect, SignatureStatus, SigningIdentity,
 };
 
 #[derive(Parser)]
@@ -134,7 +134,8 @@ impl PasswordArgs {
             return Ok(p.clone());
         }
         if let Some(f) = &self.password_file {
-            let s = std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
+            let s =
+                std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
             return Ok(s.lines().next().unwrap_or_default().to_string());
         }
         rpassword::prompt_password(prompt).context("reading password from terminal")
@@ -159,7 +160,10 @@ fn main() -> ExitCode {
 
 fn keygen(a: KeygenArgs) -> Result<()> {
     if a.out.exists() && !a.force {
-        bail!("{} already exists (use --force to overwrite)", a.out.display());
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            a.out.display()
+        );
     }
     let password = a.password.resolve("New .p12 password: ")?;
     if a.password.password.is_none() && a.password.password_file.is_none() {
@@ -180,7 +184,13 @@ fn keygen(a: KeygenArgs) -> Result<()> {
     let p12 = generate_self_signed_p12(&opts, &password)?;
     std::fs::write(&a.out, p12).with_context(|| format!("writing {}", a.out.display()))?;
     let id = SigningIdentity::from_p12_file(&a.out, &password)?;
-    println!("Wrote {} ({}, CN={}, valid until {})", a.out.display(), a.algorithm.label(), id.common_name, id.not_after);
+    println!(
+        "Wrote {} ({}, CN={}, valid until {})",
+        a.out.display(),
+        a.algorithm.label(),
+        id.common_name,
+        id.not_after
+    );
     Ok(())
 }
 
@@ -193,7 +203,12 @@ fn parse_rect(s: &str) -> Result<SignatureRect> {
     if v.len() != 4 {
         bail!("--rect must be four numbers: x,y,width,height");
     }
-    Ok(SignatureRect { x: v[0], y: v[1], width: v[2], height: v[3] })
+    Ok(SignatureRect {
+        x: v[0],
+        y: v[1],
+        width: v[2],
+        height: v[3],
+    })
 }
 
 fn sign(a: SignArgs) -> Result<()> {
@@ -208,7 +223,12 @@ fn sign(a: SignArgs) -> Result<()> {
     } else {
         Some(match &a.rect {
             Some(r) => parse_rect(r)?,
-            None => SignatureRect { x: 36.0, y: 36.0, width: 220.0, height: 64.0 },
+            None => SignatureRect {
+                x: 36.0,
+                y: 36.0,
+                width: 220.0,
+                height: 64.0,
+            },
         })
     };
     let req = SignRequest {
@@ -217,7 +237,11 @@ fn sign(a: SignArgs) -> Result<()> {
         reason: a.reason,
         location: a.location,
         contact_info: a.contact,
-        certify: if a.no_certify { CertifyMode::Never } else { CertifyMode::Auto },
+        certify: if a.no_certify {
+            CertifyMode::Never
+        } else {
+            CertifyMode::Auto
+        },
         field_name: a.field,
         signing_time: None,
     };
@@ -227,7 +251,11 @@ fn sign(a: SignArgs) -> Result<()> {
         "Signed {} as {} ({}) -> {}",
         a.input.display(),
         identity.common_name,
-        if out.certified { "certification, DocMDP P=2" } else { "approval signature" },
+        if out.certified {
+            "certification, DocMDP P=2"
+        } else {
+            "approval signature"
+        },
         a.out.display()
     );
     Ok(())
@@ -267,7 +295,8 @@ fn load_cert(path: &Path) -> Result<Vec<u8>> {
             .lines()
             .take_while(|l| !l.starts_with("-----END"))
             .collect();
-        return base64_decode(body.trim()).with_context(|| format!("decoding PEM in {}", path.display()));
+        return base64_decode(body.trim())
+            .with_context(|| format!("decoding PEM in {}", path.display()));
     }
     Ok(raw)
 }
@@ -290,7 +319,11 @@ fn base64_decode(s: &str) -> Result<Vec<u8>> {
 
 fn verify(a: VerifyArgs) -> Result<ExitCode> {
     let pdf = std::fs::read(&a.input).with_context(|| format!("reading {}", a.input.display()))?;
-    let anchors = a.trust.iter().map(|p| load_cert(p)).collect::<Result<Vec<_>>>()?;
+    let anchors = a
+        .trust
+        .iter()
+        .map(|p| load_cert(p))
+        .collect::<Result<Vec<_>>>()?;
     let report = verify_pdf_with_trust(&pdf, &anchors)?;
 
     if a.json {
@@ -326,13 +359,25 @@ fn verify(a: VerifyArgs) -> Result<ExitCode> {
     } else if report.signatures.is_empty() {
         println!("{}: no signatures found", a.input.display());
     } else {
-        println!("{}: {} signature(s)", a.input.display(), report.signatures.len());
+        println!(
+            "{}: {} signature(s)",
+            a.input.display(),
+            report.signatures.len()
+        );
         if let Some(p) = report.docmdp_permission {
-            println!("Certified document, DocMDP P={p} ({})", signer_core::verify::docmdp_label(p));
+            println!(
+                "Certified document, DocMDP P={p} ({})",
+                signer_core::verify::docmdp_label(p)
+            );
         }
         for (i, s) in report.signatures.iter().enumerate() {
             println!();
-            println!("[{}] {}  {}", i + 1, s.status.label().to_uppercase(), s.field_name);
+            println!(
+                "[{}] {}  {}",
+                i + 1,
+                s.status.label().to_uppercase(),
+                s.field_name
+            );
             println!("    Signer:   {}", s.signer_cn);
             if let Some(t) = &s.signing_time {
                 println!("    Time:     {t}");
@@ -364,6 +409,13 @@ fn verify(a: VerifyArgs) -> Result<ExitCode> {
     }
 
     let ok = report.all_valid();
-    let any_bad = report.signatures.iter().any(|s| s.status != SignatureStatus::Valid);
-    Ok(if ok && !any_bad { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    let any_bad = report
+        .signatures
+        .iter()
+        .any(|s| s.status != SignatureStatus::Valid);
+    Ok(if ok && !any_bad {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }

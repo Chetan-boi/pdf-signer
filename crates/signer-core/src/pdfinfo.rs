@@ -27,7 +27,9 @@ pub fn looks_encrypted(pdf: &[u8]) -> bool {
 
 pub fn signature_state(doc: &Document) -> SignatureState {
     let mut state = SignatureState::default();
-    let Ok(catalog) = doc.catalog() else { return state };
+    let Ok(catalog) = doc.catalog() else {
+        return state;
+    };
 
     if let Some(af) = resolve_dict(doc, catalog.get(b"AcroForm").ok()) {
         if let Some(fields) = resolve_array(doc, af.get(b"Fields").ok()) {
@@ -57,7 +59,9 @@ fn walk_field(
             return;
         }
     }
-    let Some(d) = resolve_dict(doc, Some(obj)) else { return };
+    let Some(d) = resolve_dict(doc, Some(obj)) else {
+        return;
+    };
     let partial = d
         .get(b"T")
         .ok()
@@ -92,8 +96,14 @@ fn docmdp_permission(doc: &Document, catalog: &Dictionary) -> Option<u8> {
 pub fn docmdp_p_of_sig(doc: &Document, sig: &Dictionary) -> Option<u8> {
     let refs = resolve_array(doc, sig.get(b"Reference").ok())?;
     for r in refs {
-        let Some(r) = resolve_dict(doc, Some(r)) else { continue };
-        if r.get(b"TransformMethod").ok().and_then(|n| n.as_name().ok()) == Some(b"DocMDP".as_slice()) {
+        let Some(r) = resolve_dict(doc, Some(r)) else {
+            continue;
+        };
+        if r.get(b"TransformMethod")
+            .ok()
+            .and_then(|n| n.as_name().ok())
+            == Some(b"DocMDP".as_slice())
+        {
             let p = resolve_dict(doc, r.get(b"TransformParams").ok())
                 .and_then(|tp| tp.get(b"P").ok())
                 .and_then(|p| p.as_i64().ok())
@@ -104,7 +114,10 @@ pub fn docmdp_p_of_sig(doc: &Document, sig: &Dictionary) -> Option<u8> {
     None
 }
 
-pub(crate) fn resolve_dict<'a>(doc: &'a Document, obj: Option<&'a Object>) -> Option<&'a Dictionary> {
+pub(crate) fn resolve_dict<'a>(
+    doc: &'a Document,
+    obj: Option<&'a Object>,
+) -> Option<&'a Dictionary> {
     match obj? {
         Object::Dictionary(d) => Some(d),
         Object::Reference(id) => doc.get_dictionary(*id).ok(),
@@ -112,7 +125,10 @@ pub(crate) fn resolve_dict<'a>(doc: &'a Document, obj: Option<&'a Object>) -> Op
     }
 }
 
-pub(crate) fn resolve_array<'a>(doc: &'a Document, obj: Option<&'a Object>) -> Option<&'a Vec<Object>> {
+pub(crate) fn resolve_array<'a>(
+    doc: &'a Document,
+    obj: Option<&'a Object>,
+) -> Option<&'a Vec<Object>> {
     match obj? {
         Object::Array(a) => Some(a),
         Object::Reference(id) => doc.get_object(*id).ok()?.as_array().ok(),
@@ -143,14 +159,22 @@ impl PageGeometry {
             .and_then(|o| o.as_i64().ok())
             .unwrap_or(0)
             .rem_euclid(360);
-        Self { media_box: media, crop_box: crop, rotate }
+        Self {
+            media_box: media,
+            crop_box: crop,
+            rotate,
+        }
     }
 
     /// Size of the page as displayed (crop box, after `/Rotate`), in points.
     pub fn display_size(&self) -> (f64, f64) {
         let w = self.crop_box[2] - self.crop_box[0];
         let h = self.crop_box[3] - self.crop_box[1];
-        if self.rotate % 180 == 90 { (h, w) } else { (w, h) }
+        if self.rotate % 180 == 90 {
+            (h, w)
+        } else {
+            (w, h)
+        }
     }
 
     /// Convert a point in display space (points from the top-left corner of the
@@ -221,12 +245,26 @@ fn rect_of(doc: &Document, o: &Object) -> Option<[f64; 4]> {
             _ => return None,
         };
     }
-    Some([v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+    Some([
+        v[0].min(v[2]),
+        v[1].min(v[3]),
+        v[0].max(v[2]),
+        v[1].max(v[3]),
+    ])
 }
 
 fn intersect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
-    if r[0] < r[2] && r[1] < r[3] { r } else { b }
+    let r = [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ];
+    if r[0] < r[2] && r[1] < r[3] {
+        r
+    } else {
+        b
+    }
 }
 
 /// Hash of every page's visible content: the page dictionary (except
@@ -241,7 +279,14 @@ pub fn content_fingerprint(doc: &Document) -> Vec<[u8; 32]> {
             let mut seen = HashSet::new();
             if let Ok(page) = doc.get_dictionary(page_id) {
                 let mut d = page.clone();
-                for k in [b"Annots".as_slice(), b"Parent", b"StructParents", b"PieceInfo", b"LastModified", b"Metadata"] {
+                for k in [
+                    b"Annots".as_slice(),
+                    b"Parent",
+                    b"StructParents",
+                    b"PieceInfo",
+                    b"LastModified",
+                    b"Metadata",
+                ] {
                     d.remove(k);
                 }
                 for k in [b"MediaBox".as_slice(), b"CropBox", b"Rotate", b"Resources"] {
@@ -258,7 +303,13 @@ pub fn content_fingerprint(doc: &Document) -> Vec<[u8; 32]> {
         .collect()
 }
 
-fn hash_object(doc: &Document, obj: &Object, h: &mut Sha256, seen: &mut HashSet<ObjectId>, depth: usize) {
+fn hash_object(
+    doc: &Document,
+    obj: &Object,
+    h: &mut Sha256,
+    seen: &mut HashSet<ObjectId>,
+    depth: usize,
+) {
     if depth > 64 {
         return;
     }
@@ -311,7 +362,11 @@ mod tests {
     use super::PageGeometry;
 
     fn geom(rotate: i64) -> PageGeometry {
-        PageGeometry { media_box: [0.0, 0.0, 612.0, 792.0], crop_box: [10.0, 20.0, 610.0, 790.0], rotate }
+        PageGeometry {
+            media_box: [0.0, 0.0, 612.0, 792.0],
+            crop_box: [10.0, 20.0, 610.0, 790.0],
+            rotate,
+        }
     }
 
     #[test]
@@ -320,7 +375,10 @@ mod tests {
         assert_eq!(g.display_size(), (600.0, 770.0));
         assert_eq!(g.display_to_user(0.0, 0.0), (10.0, 790.0));
         assert_eq!(g.display_to_user(600.0, 770.0), (610.0, 20.0));
-        assert_eq!(g.display_rect_to_user(100.0, 50.0, 200.0, 60.0), [110.0, 680.0, 310.0, 740.0]);
+        assert_eq!(
+            g.display_rect_to_user(100.0, 50.0, 200.0, 60.0),
+            [110.0, 680.0, 310.0, 740.0]
+        );
     }
 
     #[test]
@@ -330,7 +388,10 @@ mod tests {
             let (w, h) = g.display_size();
             for (u, v) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h), (123.0, 45.0)] {
                 let (x, y) = g.display_to_user(u, v);
-                assert!(x >= 10.0 && x <= 610.0 && y >= 20.0 && y <= 790.0, "rot {r}: ({u},{v}) -> ({x},{y})");
+                assert!(
+                    (10.0..=610.0).contains(&x) && (20.0..=790.0).contains(&y),
+                    "rot {r}: ({u},{v}) -> ({x},{y})"
+                );
                 let (u2, v2) = g.user_to_display(x, y);
                 assert!((u - u2).abs() < 1e-9 && (v - v2).abs() < 1e-9, "rot {r}");
             }

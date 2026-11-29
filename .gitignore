@@ -3,3 +3,5 @@
 /dist/
 *.partial
 .DS_Store
+
+CLAUDE_READ_THIS.md

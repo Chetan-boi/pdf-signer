@@ -30,7 +30,12 @@ pub struct SigPlaceholders {
 impl SigPlaceholders {
     /// The four ByteRange values for a file of `total_len` bytes.
     pub fn byte_range(&self, total_len: usize) -> [usize; 4] {
-        [0, self.contents_start, self.contents_end, total_len - self.contents_end]
+        [
+            0,
+            self.contents_start,
+            self.contents_end,
+            total_len - self.contents_end,
+        ]
     }
 }
 
@@ -154,7 +159,10 @@ pub fn write_update(
             }
         }
         buf.extend_from_slice(b"trailer\n");
-        serialize(&mut buf, &Object::Dictionary(trailer_dict(trailer, size, prev_xref)));
+        serialize(
+            &mut buf,
+            &Object::Dictionary(trailer_dict(trailer, size, prev_xref)),
+        );
         buf.push(b'\n');
     }
     write!(buf, "startxref\n{xref_offset}\n%%EOF\n")?;
@@ -206,14 +214,20 @@ fn write_sig_dict(buf: &mut Vec<u8>, sig: &SigDictSpec) -> SigPlaceholders {
     buf.push(b'>');
     let contents_end = buf.len();
     buf.extend_from_slice(b">>\nendobj\n");
-    SigPlaceholders { byte_range_offset, contents_start, contents_end }
+    SigPlaceholders {
+        byte_range_offset,
+        contents_start,
+        contents_end,
+    }
 }
 
 /// Write the final ByteRange into its placeholder.
 pub fn patch_byte_range(buf: &mut [u8], ph: &SigPlaceholders, br: [usize; 4]) -> Result<()> {
     let text = format!("[{} {} {} {}]", br[0], br[1], br[2], br[3]);
     if text.len() > BYTE_RANGE_PLACEHOLDER_LEN {
-        return Err(SignerError::Signing("file too large for ByteRange placeholder".into()));
+        return Err(SignerError::Signing(
+            "file too large for ByteRange placeholder".into(),
+        ));
     }
     let slot = &mut buf[ph.byte_range_offset..ph.byte_range_offset + BYTE_RANGE_PLACEHOLDER_LEN];
     slot.fill(b' ');
@@ -318,7 +332,10 @@ pub fn write_real(buf: &mut Vec<u8>, v: f64) {
 fn write_name_bytes(buf: &mut Vec<u8>, name: &[u8]) {
     for &b in name {
         let regular = b.is_ascii_graphic()
-            && !matches!(b, b'#' | b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'%');
+            && !matches!(
+                b,
+                b'#' | b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'%'
+            );
         if regular {
             buf.push(b);
         } else {
@@ -363,7 +380,10 @@ mod tests {
     #[test]
     fn escapes_literal_strings() {
         let mut b = Vec::new();
-        serialize(&mut b, &Object::String(b"a(b)\\c".to_vec(), StringFormat::Literal));
+        serialize(
+            &mut b,
+            &Object::String(b"a(b)\\c".to_vec(), StringFormat::Literal),
+        );
         assert_eq!(b, b"(a\\(b\\)\\\\c)");
     }
 

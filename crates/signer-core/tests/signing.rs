@@ -8,7 +8,12 @@ use signer_core::*;
 fn visible(page: u32, reason: &str) -> SignRequest {
     SignRequest {
         page,
-        rect: Some(SignatureRect { x: 72.0, y: 80.0, width: 240.0, height: 70.0 }),
+        rect: Some(SignatureRect {
+            x: 72.0,
+            y: 80.0,
+            width: 240.0,
+            height: 70.0,
+        }),
         reason: Some(reason.into()),
         location: Some("Berlin, Germany".into()),
         ..Default::default()
@@ -23,7 +28,10 @@ fn single_certification_signature_verifies() {
 
     let out = sign_pdf(&pdf, &alice, &visible(0, "Author approval")).unwrap();
     assert!(out.certified, "first signature must certify");
-    assert!(out.pdf.starts_with(&pdf), "original bytes must be preserved as a prefix");
+    assert!(
+        out.pdf.starts_with(&pdf),
+        "original bytes must be preserved as a prefix"
+    );
 
     let report = verify_pdf(&out.pdf).unwrap();
     assert_eq!(report.signatures.len(), 1);
@@ -56,8 +64,14 @@ fn countersignature_verifies_for_both_signers() {
     let first = sign_pdf(&pdf, &alice, &visible(0, "Author")).unwrap();
     let second = sign_pdf(&first.pdf, &bob, &visible(1, "Reviewer")).unwrap();
     assert!(first.certified);
-    assert!(!second.certified, "second signature must be an approval signature");
-    assert!(second.pdf.starts_with(&first.pdf), "first revision must be untouched");
+    assert!(
+        !second.certified,
+        "second signature must be an approval signature"
+    );
+    assert!(
+        second.pdf.starts_with(&first.pdf),
+        "first revision must be untouched"
+    );
     assert_ne!(first.field_name, second.field_name);
 
     let report = verify_pdf(&second.pdf).unwrap();
@@ -75,7 +89,10 @@ fn countersignature_verifies_for_both_signers() {
 
     // The second revision appends a new AcroForm revision instead of editing the first.
     let tail = String::from_utf8_lossy(&second.pdf[first.pdf.len()..]).into_owned();
-    assert!(!tail.contains("/DocMDP"), "approval revision must not rewrite DocMDP data");
+    assert!(
+        !tail.contains("/DocMDP"),
+        "approval revision must not rewrite DocMDP data"
+    );
 }
 
 /// Requirement 3: flipping one byte of the original content stream breaks both signatures.
@@ -85,7 +102,9 @@ fn flipping_a_content_byte_fails_both_signatures() {
     let (_, alice) = identity("Alice Example", KeyAlgorithm::Rsa2048, "alice-pw");
     let (_, bob) = identity("Bob Reviewer", KeyAlgorithm::EcdsaP256, "bob-pw");
     let first = sign_pdf(&pdf, &alice, &visible(0, "Author")).unwrap();
-    let mut signed = sign_pdf(&first.pdf, &bob, &visible(1, "Reviewer")).unwrap().pdf;
+    let mut signed = sign_pdf(&first.pdf, &bob, &visible(1, "Reviewer"))
+        .unwrap()
+        .pdf;
 
     let off = marker_offset(&pdf);
     assert!(off < pdf.len(), "marker is in the original revision");
@@ -94,7 +113,13 @@ fn flipping_a_content_byte_fails_both_signatures() {
     let report = verify_pdf(&signed).unwrap();
     assert_eq!(report.signatures.len(), 2);
     for s in &report.signatures {
-        assert_eq!(s.status, SignatureStatus::Tampered, "{} should be tampered: {:?}", s.signer_cn, s.notes);
+        assert_eq!(
+            s.status,
+            SignatureStatus::Tampered,
+            "{} should be tampered: {:?}",
+            s.signer_cn,
+            s.notes
+        );
         assert!(!s.crypto_ok);
     }
     assert!(!report.all_valid());
@@ -108,9 +133,20 @@ fn works_with_xref_stream_documents() {
     let first = sign_pdf(&pdf, &alice, &visible(0, "One")).unwrap();
     let second = sign_pdf(&first.pdf, &bob, &visible(0, "Two")).unwrap();
     let tail = &second.pdf[first.pdf.len()..];
-    assert!(String::from_utf8_lossy(tail).contains("/Type /XRef"), "xref stream style is kept");
+    assert!(
+        String::from_utf8_lossy(tail).contains("/Type /XRef"),
+        "xref stream style is kept"
+    );
     let report = verify_pdf(&second.pdf).unwrap();
-    assert!(report.all_valid(), "{:#?}", report.signatures.iter().map(|s| &s.notes).collect::<Vec<_>>());
+    assert!(
+        report.all_valid(),
+        "{:#?}",
+        report
+            .signatures
+            .iter()
+            .map(|s| &s.notes)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -166,10 +202,21 @@ fn rejects_bad_page_and_rect() {
     let pdf = sample_pdf(false);
     let (_, alice) = identity("Alice", KeyAlgorithm::EcdsaP256, "pw");
     let err = sign_pdf(&pdf, &alice, &visible(5, "x")).unwrap_err();
-    assert!(matches!(err, SignerError::PageOutOfRange { page: 6, count: 2 }), "{err:?}");
+    assert!(
+        matches!(err, SignerError::PageOutOfRange { page: 6, count: 2 }),
+        "{err:?}"
+    );
     let mut req = visible(0, "x");
-    req.rect = Some(SignatureRect { x: 2000.0, y: 2000.0, width: 100.0, height: 40.0 });
-    assert!(matches!(sign_pdf(&pdf, &alice, &req).unwrap_err(), SignerError::InvalidRect(_)));
+    req.rect = Some(SignatureRect {
+        x: 2000.0,
+        y: 2000.0,
+        width: 100.0,
+        height: 40.0,
+    });
+    assert!(matches!(
+        sign_pdf(&pdf, &alice, &req).unwrap_err(),
+        SignerError::InvalidRect(_)
+    ));
 }
 
 #[test]
@@ -181,7 +228,10 @@ fn unsigned_pdf_has_no_signatures() {
 
 #[test]
 fn garbage_is_not_a_pdf() {
-    assert!(matches!(inspect_pdf(b"hello").unwrap_err(), SignerError::InvalidPdf(_)));
+    assert!(matches!(
+        inspect_pdf(b"hello").unwrap_err(),
+        SignerError::InvalidPdf(_)
+    ));
 }
 
 /// Minimal classic-xref incremental update, used to simulate an attacker.
@@ -207,6 +257,11 @@ fn append_unsigned_update(
     }
     let size = doc.trailer.get(b"Size").unwrap().as_i64().unwrap();
     let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    write!(out, "trailer\n<</Size {size}/Root {} {} R/Prev {prev}>>\nstartxref\n{xref}\n%%EOF\n", root.0, root.1).unwrap();
+    write!(
+        out,
+        "trailer\n<</Size {size}/Root {} {} R/Prev {prev}>>\nstartxref\n{xref}\n%%EOF\n",
+        root.0, root.1
+    )
+    .unwrap();
     out
 }

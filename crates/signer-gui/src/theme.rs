@@ -38,7 +38,12 @@ pub fn apply(ctx: &egui::Context) {
         v.selection.bg_fill = ACCENT.gamma_multiply(0.25);
         v.selection.stroke = Stroke::new(1.0, ACCENT);
         v.hyperlink_color = ACCENT;
-        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
             w.corner_radius = CornerRadius::same(5);
         }
         v.widgets.inactive.weak_bg_fill = Color32::from_rgb(238, 241, 246);
@@ -53,16 +58,33 @@ pub fn apply(ctx: &egui::Context) {
 /// PDF appearance uses, so the on-screen preview wraps exactly like the output.
 fn install_fonts(ctx: &egui::Context) {
     let candidates: &[(&str, &str)] = &[
-        ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
-        ("C:\\Windows\\Fonts\\arial.ttf", "C:\\Windows\\Fonts\\arialbd.ttf"),
-        ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+        (
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        ),
+        (
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+        ),
+        (
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ),
     ];
     let mut fonts = FontDefinitions::default();
-    let mut bold_family = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut bold_family = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
     for (regular, bold) in candidates {
         if let (Ok(r), Ok(b)) = (std::fs::read(regular), std::fs::read(bold)) {
-            fonts.font_data.insert("sans".into(), Arc::new(FontData::from_owned(r)));
-            fonts.font_data.insert("sans-bold".into(), Arc::new(FontData::from_owned(b)));
+            fonts
+                .font_data
+                .insert("sans".into(), Arc::new(FontData::from_owned(r)));
+            fonts
+                .font_data
+                .insert("sans-bold".into(), Arc::new(FontData::from_owned(b)));
             if let Some(f) = fonts.families.get_mut(&FontFamily::Proportional) {
                 f.insert(0, "sans".into());
             }
@@ -70,15 +92,24 @@ fn install_fonts(ctx: &egui::Context) {
             break;
         }
     }
-    fonts.families.insert(FontFamily::Name("bold".into()), bold_family);
+    fonts
+        .families
+        .insert(FontFamily::Name("bold".into()), bold_family);
     ctx.set_fonts(fonts);
 }
 
 pub fn section_header(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title.to_uppercase()).size(12.0).color(MUTED).strong().extra_letter_spacing(0.8));
+    ui.label(
+        RichText::new(title.to_uppercase())
+            .size(12.0)
+            .color(MUTED)
+            .strong()
+            .extra_letter_spacing(0.8),
+    );
     ui.add_space(2.0);
     let r = ui.available_rect_before_wrap();
-    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, BORDER));
+    ui.painter()
+        .hline(r.x_range(), r.top(), Stroke::new(1.0, BORDER));
     ui.add_space(8.0);
 }
 

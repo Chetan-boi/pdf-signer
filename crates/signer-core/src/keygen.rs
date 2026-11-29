@@ -45,7 +45,9 @@ impl std::str::FromStr for KeyAlgorithm {
             "rsa" | "rsa2048" | "rsa-2048" => Ok(Self::Rsa2048),
             "rsa3072" | "rsa-3072" => Ok(Self::Rsa3072),
             "ecdsa" | "p256" | "ecdsa-p256" | "ec" => Ok(Self::EcdsaP256),
-            other => Err(format!("unknown key algorithm '{other}' (use rsa2048, rsa3072 or ecdsa-p256)")),
+            other => Err(format!(
+                "unknown key algorithm '{other}' (use rsa2048, rsa3072 or ecdsa-p256)"
+            )),
         }
     }
 }
@@ -82,16 +84,24 @@ impl Default for KeygenOptions {
 pub fn generate_self_signed_p12(opts: &KeygenOptions, password: &str) -> Result<Vec<u8>> {
     let cn = opts.common_name.trim();
     if cn.is_empty() {
-        return Err(SignerError::KeyGen("the common name (CN) must not be empty".into()));
+        return Err(SignerError::KeyGen(
+            "the common name (CN) must not be empty".into(),
+        ));
     }
     if opts.valid_days == 0 {
-        return Err(SignerError::KeyGen("validity must be at least one day".into()));
+        return Err(SignerError::KeyGen(
+            "validity must be at least one day".into(),
+        ));
     }
     let kg = |e: rcgen::Error| SignerError::KeyGen(e.to_string());
 
     let key_pair = match opts.algorithm {
         KeyAlgorithm::Rsa2048 | KeyAlgorithm::Rsa3072 => {
-            let bits = if opts.algorithm == KeyAlgorithm::Rsa2048 { 2048 } else { 3072 };
+            let bits = if opts.algorithm == KeyAlgorithm::Rsa2048 {
+                2048
+            } else {
+                3072
+            };
             let rsa_key = rsa::RsaPrivateKey::new(&mut OsRng, bits)
                 .map_err(|e| SignerError::KeyGen(format!("RSA key generation: {e}")))?;
             let pkcs8 = rsa_key
@@ -100,7 +110,9 @@ pub fn generate_self_signed_p12(opts: &KeygenOptions, password: &str) -> Result<
             let der = PrivatePkcs8KeyDer::from(pkcs8.as_bytes().to_vec());
             KeyPair::from_pkcs8_der_and_sign_algo(&der, &rcgen::PKCS_RSA_SHA256).map_err(kg)?
         }
-        KeyAlgorithm::EcdsaP256 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(kg)?,
+        KeyAlgorithm::EcdsaP256 => {
+            KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(kg)?
+        }
     };
 
     let mut params = CertificateParams::new(Vec::<String>::new()).map_err(kg)?;
@@ -114,20 +126,28 @@ pub fn generate_self_signed_p12(opts: &KeygenOptions, password: &str) -> Result<
     }
     if let Some(c) = non_empty(&opts.country) {
         if c.len() != 2 {
-            return Err(SignerError::KeyGen("country must be a two-letter ISO code".into()));
+            return Err(SignerError::KeyGen(
+                "country must be a two-letter ISO code".into(),
+            ));
         }
         dn.push(DnType::CountryName, c.to_ascii_uppercase());
     }
     if let Some(email) = non_empty(&opts.email) {
         // PKCS#9 emailAddress, as Acrobat displays it.
-        dn.push(DnType::CustomDnType(vec![1, 2, 840, 113549, 1, 9, 1]), email);
+        dn.push(
+            DnType::CustomDnType(vec![1, 2, 840, 113549, 1, 9, 1]),
+            email,
+        );
         params
             .subject_alt_names
             .push(rcgen::SanType::Rfc822Name(email.try_into().map_err(kg)?));
     }
     params.distinguished_name = dn;
     params.is_ca = IsCa::ExplicitNoCa;
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::ContentCommitment];
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::ContentCommitment,
+    ];
     params.extended_key_usages = vec![
         ExtendedKeyUsagePurpose::EmailProtection,
         // Microsoft Document Signing

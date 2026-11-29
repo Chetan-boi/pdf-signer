@@ -103,7 +103,10 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     let page_count = pages.len() as u32;
     let page_id = *pages
         .get(&(req.page + 1))
-        .ok_or(SignerError::PageOutOfRange { page: req.page + 1, count: page_count })?;
+        .ok_or(SignerError::PageOutOfRange {
+            page: req.page + 1,
+            count: page_count,
+        })?;
     let geom = PageGeometry::of(&doc, page_id);
     let rect = match req.rect {
         Some(r) => Some(validate_rect(r, &geom)?),
@@ -136,7 +139,9 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| unique_field_name(&state.field_names));
     if state.field_names.contains(&field_name) {
-        return Err(SignerError::Signing(format!("a field named '{field_name}' already exists")));
+        return Err(SignerError::Signing(format!(
+            "a field named '{field_name}' already exists"
+        )));
     }
 
     // ---- Appearance --------------------------------------------------------
@@ -151,7 +156,11 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
             // On rotated pages the appearance is drawn in the reader's orientation
             // and rotated back into user space through the form /Matrix.
             let rot = geom.rotate;
-            let (bw, bh) = if rot % 180 == 90 { (r.height, r.width) } else { (r.width, r.height) };
+            let (bw, bh) = if rot % 180 == 90 {
+                (r.height, r.width)
+            } else {
+                (r.width, r.height)
+            };
             let content = appearance::content_stream(bw, bh, &text);
             let f1 = alloc();
             let f2 = alloc();
@@ -164,11 +173,17 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
             res.set("Font", Object::Dictionary(fonts));
             res.set(
                 "ProcSet",
-                Object::Array(vec![Object::Name(b"PDF".to_vec()), Object::Name(b"Text".to_vec())]),
+                Object::Array(vec![
+                    Object::Name(b"PDF".to_vec()),
+                    Object::Name(b"Text".to_vec()),
+                ]),
             );
             let mut xobj = form_xobject(bw, bh, Some(res), content);
             if let Some(m) = rotation_matrix(rot) {
-                xobj.dict.set("Matrix", Object::Array(m.iter().map(|&v| Object::Integer(v)).collect()));
+                xobj.dict.set(
+                    "Matrix",
+                    Object::Array(m.iter().map(|&v| Object::Integer(v)).collect()),
+                );
             }
             ([r.x, r.y, r.x + r.width, r.y + r.height], xobj)
         }
@@ -185,7 +200,10 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     field.set("V", Object::Reference(sig_id));
     field.set("F", Object::Integer(4 | 128)); // Print | Locked
     field.set("P", Object::Reference(page_id));
-    field.set("Rect", Object::Array(abs_rect.iter().map(|&v| Object::Real(v as f32)).collect()));
+    field.set(
+        "Rect",
+        Object::Array(abs_rect.iter().map(|&v| Object::Real(v as f32)).collect()),
+    );
     let mut ap = Dictionary::new();
     ap.set("N", Object::Reference(ap_id));
     field.set("AP", Object::Dictionary(ap));
@@ -194,7 +212,9 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     // ---- Page /Annots --------------------------------------------------------
     let page_dict = doc.get_dictionary(page_id)?.clone();
     match page_dict.get(b"Annots") {
-        Ok(Object::Reference(arr_id)) if doc.get_object(*arr_id).and_then(Object::as_array).is_ok() => {
+        Ok(Object::Reference(arr_id))
+            if doc.get_object(*arr_id).and_then(Object::as_array).is_ok() =>
+        {
             // Indirect array: append a new revision of the array, leave the page alone.
             let mut arr = doc.get_object(*arr_id)?.as_array()?.clone();
             arr.push(Object::Reference(field_id));
@@ -226,7 +246,11 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     let add_field = |af: &mut Dictionary, doc: &Document| -> Result<()> {
         let mut fields = match af.get(b"Fields") {
             Ok(Object::Array(a)) => a.clone(),
-            Ok(Object::Reference(r)) => doc.get_object(*r).and_then(Object::as_array).cloned().unwrap_or_default(),
+            Ok(Object::Reference(r)) => doc
+                .get_object(*r)
+                .and_then(Object::as_array)
+                .cloned()
+                .unwrap_or_default(),
             _ => Vec::new(),
         };
         fields.push(Object::Reference(field_id));
@@ -276,7 +300,10 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     sig.set("Type", Object::Name(b"Sig".to_vec()));
     sig.set("Filter", Object::Name(b"Adobe.PPKLite".to_vec()));
     sig.set("SubFilter", Object::Name(b"ETSI.CAdES.detached".to_vec()));
-    sig.set("M", Object::String(pdf_date(&signing_time).into_bytes(), StringFormat::Literal));
+    sig.set(
+        "M",
+        Object::String(pdf_date(&signing_time).into_bytes(), StringFormat::Literal),
+    );
     sig.set("Name", incremental::text_string(&identity.common_name));
     if let Some(r) = req.reason.as_deref().filter(|s| !s.trim().is_empty()) {
         sig.set("Reason", incremental::text_string(r.trim()));
@@ -300,7 +327,13 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     }
     let mut app = Dictionary::new();
     app.set("Name", Object::Name(APP_NAME.replace(' ', "").into_bytes()));
-    app.set("REx", Object::String(env!("CARGO_PKG_VERSION").as_bytes().to_vec(), StringFormat::Literal));
+    app.set(
+        "REx",
+        Object::String(
+            env!("CARGO_PKG_VERSION").as_bytes().to_vec(),
+            StringFormat::Literal,
+        ),
+    );
     let mut filter = Dictionary::new();
     filter.set("Name", Object::Name(b"Adobe.PPKLite".to_vec()));
     let mut prop = Dictionary::new();
@@ -324,7 +357,11 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
         info: doc.trailer.get(b"Info").ok().cloned(),
         id: doc.trailer.get(b"ID").ok().cloned(),
     };
-    let spec = SigDictSpec { id: sig_id, entries: sig, contents_len };
+    let spec = SigDictSpec {
+        id: sig_id,
+        entries: sig,
+        contents_len,
+    };
     let (mut out, ph) = incremental::write_update(pdf, &objects, &spec, &trailer)?;
     let br = ph.byte_range(out.len());
     incremental::patch_byte_range(&mut out, &ph, br)?;
@@ -337,18 +374,27 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
         .build(&hash)
         .map_err(|e| SignerError::Signing(format!("CMS construction: {e}")))?;
     if cms.len() > contents_len {
-        return Err(SignerError::Signing("signature larger than reserved space".into()));
+        return Err(SignerError::Signing(
+            "signature larger than reserved space".into(),
+        ));
     }
     let hex = hex::encode_upper(&cms);
     out[ph.contents_start + 1..ph.contents_start + 1 + hex.len()].copy_from_slice(hex.as_bytes());
 
     debug_assert!(out.starts_with(pdf));
-    Ok(SignOutcome { pdf: out, certified: certify, field_name, signing_time })
+    Ok(SignOutcome {
+        pdf: out,
+        certified: certify,
+        field_name,
+        signing_time,
+    })
 }
 
 fn validate_rect(r: SignatureRect, geom: &PageGeometry) -> Result<SignatureRect> {
     if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
-        return Err(SignerError::InvalidRect("coordinates must be finite numbers".into()));
+        return Err(SignerError::InvalidRect(
+            "coordinates must be finite numbers".into(),
+        ));
     }
     if r.width < 10.0 || r.height < 6.0 {
         return Err(SignerError::InvalidRect(format!(
@@ -399,9 +445,17 @@ fn form_xobject(w: f64, h: f64, resources: Option<Dictionary>, content: Vec<u8>)
     d.set("FormType", Object::Integer(1));
     d.set(
         "BBox",
-        Object::Array(vec![0.into(), 0.into(), Object::Real(w as f32), Object::Real(h as f32)]),
+        Object::Array(vec![
+            0.into(),
+            0.into(),
+            Object::Real(w as f32),
+            Object::Real(h as f32),
+        ]),
     );
-    d.set("Resources", Object::Dictionary(resources.unwrap_or_default()));
+    d.set(
+        "Resources",
+        Object::Dictionary(resources.unwrap_or_default()),
+    );
     Stream::new(d, content)
 }
 

@@ -32,7 +32,12 @@ pub struct Scenario {
 impl Scenario {
     pub fn from_env() -> Option<Self> {
         let out = std::env::var_os("SCN_OUT")?;
-        Some(Self { out: out.into(), frame: 0, requested: false, done: Arc::new(AtomicBool::new(false)) })
+        Some(Self {
+            out: out.into(),
+            frame: 0,
+            requested: false,
+            done: Arc::new(AtomicBool::new(false)),
+        })
     }
 }
 
@@ -98,7 +103,9 @@ fn setup(app: &mut SignerApp) {
 }
 
 pub fn drive(app: &mut SignerApp, ctx: &egui::Context) {
-    let Some(sc) = app.scenario.as_mut() else { return };
+    let Some(sc) = app.scenario.as_mut() else {
+        return;
+    };
     sc.frame += 1;
     let frame = sc.frame;
     if sc.done.load(Ordering::SeqCst) {
@@ -117,14 +124,16 @@ pub fn drive(app: &mut SignerApp, ctx: &egui::Context) {
         sc.requested = true;
         let out = sc.out.clone();
         let done = sc.done.clone();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-            let [w, h] = img.size;
-            let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-            if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
-                let _ = buf.save(&out);
-            }
-            done.store(true, Ordering::SeqCst);
-        })));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+            egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.size;
+                let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
+                    let _ = buf.save(&out);
+                }
+                done.store(true, Ordering::SeqCst);
+            }),
+        ));
     }
     ctx.request_repaint();
 }

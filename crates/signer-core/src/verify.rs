@@ -88,7 +88,11 @@ pub struct VerificationReport {
 
 impl VerificationReport {
     pub fn all_valid(&self) -> bool {
-        !self.signatures.is_empty() && self.signatures.iter().all(|s| s.status == SignatureStatus::Valid)
+        !self.signatures.is_empty()
+            && self
+                .signatures
+                .iter()
+                .all(|s| s.status == SignatureStatus::Valid)
     }
 }
 
@@ -98,7 +102,10 @@ pub fn verify_pdf(pdf: &[u8]) -> Result<VerificationReport> {
 }
 
 /// Verify all signatures, treating the given DER certificates as trust anchors.
-pub fn verify_pdf_with_trust(pdf: &[u8], trust_anchors_der: &[Vec<u8>]) -> Result<VerificationReport> {
+pub fn verify_pdf_with_trust(
+    pdf: &[u8],
+    trust_anchors_der: &[Vec<u8>],
+) -> Result<VerificationReport> {
     let doc = match Document::load_mem(pdf) {
         Ok(d) => d,
         Err(e) if pdfinfo::looks_encrypted(pdf) => {
@@ -108,9 +115,13 @@ pub fn verify_pdf_with_trust(pdf: &[u8], trust_anchors_der: &[Vec<u8>]) -> Resul
         Err(e) => return Err(SignerError::InvalidPdf(e.to_string())),
     };
     let state = pdfinfo::signature_state(&doc);
-    let mut report = VerificationReport { docmdp_permission: state.docmdp_permission, ..Default::default() };
+    let mut report = VerificationReport {
+        docmdp_permission: state.docmdp_permission,
+        ..Default::default()
+    };
 
-    let extracted = extractor::extract_signatures(pdf).map_err(|e| SignerError::Verify(e.to_string()))?;
+    let extracted =
+        extractor::extract_signatures(pdf).map_err(|e| SignerError::Verify(e.to_string()))?;
     if extracted.is_empty() {
         return Ok(report);
     }
@@ -133,7 +144,15 @@ pub fn verify_pdf_with_trust(pdf: &[u8], trust_anchors_der: &[Vec<u8>]) -> Resul
 
     for (ext, res) in extracted.iter().zip(results.signatures.iter()) {
         let field = fields.get(&ext.field_name);
-        report.signatures.push(assess(pdf, ext, res, field, &final_fp, &final_annots, effective_len));
+        report.signatures.push(assess(
+            pdf,
+            ext,
+            res,
+            field,
+            &final_fp,
+            &final_annots,
+            effective_len,
+        ));
     }
     report.signatures.sort_by_key(|s| s.revision_end);
     report.unsigned_changes_after_last_signature = report
@@ -168,11 +187,20 @@ fn assess(
         notes.extend(res.integrity_issues.iter().cloned());
         SignatureStatus::Tampered
     } else {
-        if let CryptoValidity::Invalid(why) | CryptoValidity::UnknownAlgorithm(why) = &res.cryptographic_validity {
+        if let CryptoValidity::Invalid(why) | CryptoValidity::UnknownAlgorithm(why) =
+            &res.cryptographic_validity
+        {
             notes.push(format!("The CMS signature does not verify: {why}"));
         }
         SignatureStatus::Invalid
     };
+
+    // PAdES binds the signer certificate through ESS signingCertificateV2; a
+    // mismatch means the certificate was substituted.
+    if res.ess_cert_id_match == Some(false) && status == SignatureStatus::Valid {
+        notes.push("The signing certificate does not match the certificate reference in the signature (ESS signingCertificateV2).".into());
+        status = SignatureStatus::Invalid;
+    }
 
     // ---- Revision comparison --------------------------------------------------
     let certification = field.and_then(|f| f.docmdp);
@@ -223,7 +251,10 @@ fn assess(
         });
     }
     if let Some(p) = certification {
-        notes.push(format!("Certification signature (DocMDP P={p}: {}).", docmdp_label(p)));
+        notes.push(format!(
+            "Certification signature (DocMDP P={p}: {}).",
+            docmdp_label(p)
+        ));
     }
     if trusted {
         notes.push("The certificate chains to a trusted anchor.".into());
@@ -280,9 +311,15 @@ struct SigField {
 
 fn sig_fields(doc: &Document) -> BTreeMap<String, SigField> {
     let mut out = BTreeMap::new();
-    let Ok(catalog) = doc.catalog() else { return out };
-    let Some(af) = resolve_dict(doc, catalog.get(b"AcroForm").ok()) else { return out };
-    let Some(fields) = resolve_array(doc, af.get(b"Fields").ok()) else { return out };
+    let Ok(catalog) = doc.catalog() else {
+        return out;
+    };
+    let Some(af) = resolve_dict(doc, catalog.get(b"AcroForm").ok()) else {
+        return out;
+    };
+    let Some(fields) = resolve_array(doc, af.get(b"Fields").ok()) else {
+        return out;
+    };
 
     // Map widget object id -> page index.
     let mut widget_page = BTreeMap::new();
@@ -300,16 +337,27 @@ fn sig_fields(doc: &Document) -> BTreeMap<String, SigField> {
 
     for f in fields {
         let Object::Reference(fid) = f else { continue };
-        let Ok(d) = doc.get_dictionary(*fid) else { continue };
+        let Ok(d) = doc.get_dictionary(*fid) else {
+            continue;
+        };
         if d.get(b"FT").ok().and_then(|n| n.as_name().ok()) != Some(b"Sig".as_slice()) {
             continue;
         }
         let name = text(d, b"T").unwrap_or_default();
-        let Some(sig) = resolve_dict(doc, d.get(b"V").ok()) else { continue };
-        let rect = d.get(b"Rect").ok().and_then(|r| rect4(doc, r)).filter(|r| r[2] - r[0] > 0.5 && r[3] - r[1] > 0.5);
+        let Some(sig) = resolve_dict(doc, d.get(b"V").ok()) else {
+            continue;
+        };
+        let rect = d
+            .get(b"Rect")
+            .ok()
+            .and_then(|r| rect4(doc, r))
+            .filter(|r| r[2] - r[0] > 0.5 && r[3] - r[1] > 0.5);
         let page = widget_page.get(fid).copied().or_else(|| {
             let p = d.get(b"P").ok()?.as_reference().ok()?;
-            doc.get_pages().values().position(|id| *id == p).map(|i| i as u32)
+            doc.get_pages()
+                .values()
+                .position(|id| *id == p)
+                .map(|i| i as u32)
         });
         out.insert(
             name,
@@ -328,7 +376,12 @@ fn sig_fields(doc: &Document) -> BTreeMap<String, SigField> {
 }
 
 fn text(d: &Dictionary, key: &[u8]) -> Option<String> {
-    d.get(key).ok()?.as_str().ok().map(decode_text_string).filter(|s| !s.is_empty())
+    d.get(key)
+        .ok()?
+        .as_str()
+        .ok()
+        .map(decode_text_string)
+        .filter(|s| !s.is_empty())
 }
 
 fn rect4(doc: &Document, o: &Object) -> Option<[f64; 4]> {
@@ -344,7 +397,12 @@ fn rect4(doc: &Document, o: &Object) -> Option<[f64; 4]> {
             _ => return None,
         };
     }
-    Some([v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+    Some([
+        v[0].min(v[2]),
+        v[1].min(v[3]),
+        v[0].max(v[2]),
+        v[1].max(v[3]),
+    ])
 }
 
 /// Number of non-widget annotations on each page.
@@ -352,8 +410,12 @@ fn non_widget_annots(doc: &Document) -> Vec<usize> {
     doc.get_pages()
         .values()
         .map(|pid| {
-            let Ok(page) = doc.get_dictionary(*pid) else { return 0 };
-            let Some(annots) = resolve_array(doc, page.get(b"Annots").ok()) else { return 0 };
+            let Ok(page) = doc.get_dictionary(*pid) else {
+                return 0;
+            };
+            let Some(annots) = resolve_array(doc, page.get(b"Annots").ok()) else {
+                return 0;
+            };
             let mut seen = HashSet::new();
             annots
                 .iter()
@@ -372,7 +434,12 @@ fn non_widget_annots(doc: &Document) -> Vec<usize> {
 }
 
 fn trimmed_len(pdf: &[u8]) -> usize {
-    pdf.len() - pdf.iter().rev().take_while(|b| b.is_ascii_whitespace() || **b == 0).count()
+    pdf.len()
+        - pdf
+            .iter()
+            .rev()
+            .take_while(|b| b.is_ascii_whitespace() || **b == 0)
+            .count()
 }
 
 /// Convert a PDF date (`D:YYYYMMDDHHmmSS+HH'mm'`) to ISO-8601 UTC.
@@ -382,7 +449,9 @@ pub fn parse_pdf_date(s: &str) -> Option<String> {
     if digits.len() < 4 {
         return None;
     }
-    let field = |a: usize, b: usize, d: u32| -> u32 { digits.get(a..b).and_then(|x| x.parse().ok()).unwrap_or(d) };
+    let field = |a: usize, b: usize, d: u32| -> u32 {
+        digits.get(a..b).and_then(|x| x.parse().ok()).unwrap_or(d)
+    };
     let (y, mo, d, h, mi, se) = (
         field(0, 4, 0) as i32,
         field(4, 6, 1),
@@ -401,7 +470,11 @@ pub fn parse_pdf_date(s: &str) -> Option<String> {
                 .filter_map(|p| p.parse().ok())
                 .collect();
             let m = nums.first().copied().unwrap_or(0) * 60 + nums.get(1).copied().unwrap_or(0);
-            if sign == '-' { -m } else { m }
+            if sign == '-' {
+                -m
+            } else {
+                m
+            }
         }
         _ => 0,
     };
@@ -412,7 +485,11 @@ pub fn parse_pdf_date(s: &str) -> Option<String> {
 /// Convenience used by the GUI: geometry of every page.
 pub fn page_geometries(pdf: &[u8]) -> Result<Vec<PageGeometry>> {
     let doc = Document::load_mem(pdf)?;
-    Ok(doc.get_pages().values().map(|id| PageGeometry::of(&doc, *id)).collect())
+    Ok(doc
+        .get_pages()
+        .values()
+        .map(|id| PageGeometry::of(&doc, *id))
+        .collect())
 }
 
 #[cfg(test)]
@@ -421,9 +498,18 @@ mod tests {
 
     #[test]
     fn pdf_dates() {
-        assert_eq!(parse_pdf_date("D:20261129101530+00'00'").unwrap(), "2026-11-29T10:15:30Z");
-        assert_eq!(parse_pdf_date("D:20261129121530+02'00'").unwrap(), "2026-11-29T10:15:30Z");
-        assert_eq!(parse_pdf_date("D:20261129051530-05'00").unwrap(), "2026-11-29T10:15:30Z");
+        assert_eq!(
+            parse_pdf_date("D:20261129101530+00'00'").unwrap(),
+            "2026-11-29T10:15:30Z"
+        );
+        assert_eq!(
+            parse_pdf_date("D:20261129121530+02'00'").unwrap(),
+            "2026-11-29T10:15:30Z"
+        );
+        assert_eq!(
+            parse_pdf_date("D:20261129051530-05'00").unwrap(),
+            "2026-11-29T10:15:30Z"
+        );
         assert_eq!(parse_pdf_date("D:2026").unwrap(), "2026-01-01T00:00:00Z");
     }
 }

@@ -52,7 +52,11 @@ impl Document {
         Self::from_bytes(pdfium, path, bytes)
     }
 
-    pub fn from_bytes(pdfium: &'static Pdfium, path: PathBuf, bytes: Vec<u8>) -> Result<Self, OpenError> {
+    pub fn from_bytes(
+        pdfium: &'static Pdfium,
+        path: PathBuf,
+        bytes: Vec<u8>,
+    ) -> Result<Self, OpenError> {
         let pdf = pdfium.load_pdf_from_byte_vec(bytes.clone(), None).map_err(|e| match e {
             PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => OpenError {
                 title: "Password-protected PDF",
@@ -69,12 +73,17 @@ impl Document {
 
         let page_count = pdf.pages().len().max(0) as usize;
         if page_count == 0 {
-            return Err(OpenError { title: "Empty PDF", message: "The document has no pages.".into() });
+            return Err(OpenError {
+                title: "Empty PDF",
+                message: "The document has no pages.".into(),
+            });
         }
 
         // Geometry from our own parser so the coordinates match what signing uses;
         // fall back to PDFium's page sizes if the file is unusual.
-        let core_pages = guarded(|| signer_core::page_geometries(&bytes)).ok().and_then(Result::ok);
+        let core_pages = guarded(|| signer_core::page_geometries(&bytes))
+            .ok()
+            .and_then(Result::ok);
         let pages = match core_pages {
             Some(p) if p.len() == page_count => p,
             _ => (0..page_count)
@@ -84,7 +93,11 @@ impl Document {
                         .get(i as PdfPageIndex)
                         .map(|p| (f64::from(p.width().value), f64::from(p.height().value)))
                         .unwrap_or((612.0, 792.0));
-                    PageGeometry { media_box: [0.0, 0.0, w, h], crop_box: [0.0, 0.0, w, h], rotate: 0 }
+                    PageGeometry {
+                        media_box: [0.0, 0.0, w, h],
+                        crop_box: [0.0, 0.0, w, h],
+                        rotate: 0,
+                    }
                 })
                 .collect(),
         };
@@ -124,7 +137,10 @@ impl Document {
     }
 
     pub fn file_name(&self) -> String {
-        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 
     /// Displayed page size in PDF points.
@@ -143,7 +159,10 @@ impl Document {
 
     /// Any cached texture of the page, used as a placeholder while re-rendering at a new zoom.
     pub fn any_texture(&self, page: usize) -> Option<&TextureHandle> {
-        self.textures.iter().find(|((p, _), _)| *p == page).map(|(_, t)| t)
+        self.textures
+            .iter()
+            .find(|((p, _), _)| *p == page)
+            .map(|(_, t)| t)
     }
 
     /// Rasterise `page` at `zoom` for a display with `ppp` pixels per point.
@@ -163,7 +182,10 @@ impl Document {
 
         let pdf = &self.pdf;
         let result = guarded(|| -> Result<ColorImage, String> {
-            let p = pdf.pages().get(page as PdfPageIndex).map_err(|e| e.to_string())?;
+            let p = pdf
+                .pages()
+                .get(page as PdfPageIndex)
+                .map_err(|e| e.to_string())?;
             let cfg = PdfRenderConfig::new()
                 .set_target_width(px_w)
                 .render_form_data(true)
@@ -171,12 +193,19 @@ impl Document {
                 .set_clear_color(PdfColor::WHITE);
             let bitmap = p.render_with_config(&cfg).map_err(|e| e.to_string())?;
             let (bw, bh) = (bitmap.width() as usize, bitmap.height() as usize);
-            Ok(ColorImage::from_rgba_unmultiplied([bw, bh], &bitmap.as_rgba_bytes()))
+            Ok(ColorImage::from_rgba_unmultiplied(
+                [bw, bh],
+                &bitmap.as_rgba_bytes(),
+            ))
         });
         match result {
             Ok(Ok(img)) => {
                 self.evict(zoom_key(zoom));
-                let tex = ctx.load_texture(format!("page-{page}-{}", key.1), img, TextureOptions::LINEAR);
+                let tex = ctx.load_texture(
+                    format!("page-{page}-{}", key.1),
+                    img,
+                    TextureOptions::LINEAR,
+                );
                 self.textures.insert(key, tex);
                 self.render_errors.remove(&page);
             }
@@ -193,7 +222,9 @@ impl Document {
         // Drop other zoom levels first, then arbitrary pages.
         self.textures.retain(|(_, z), _| *z == current_zoom);
         while self.textures.len() >= MAX_CACHED_TEXTURES {
-            let Some(k) = self.textures.keys().next().copied() else { break };
+            let Some(k) = self.textures.keys().next().copied() else {
+                break;
+            };
             self.textures.remove(&k);
         }
     }
@@ -204,7 +235,10 @@ impl Document {
     }
 
     pub fn signature_count(&self) -> usize {
-        self.report.as_ref().map(|r| r.signatures.len()).unwrap_or(0)
+        self.report
+            .as_ref()
+            .map(|r| r.signatures.len())
+            .unwrap_or(0)
     }
 }
 

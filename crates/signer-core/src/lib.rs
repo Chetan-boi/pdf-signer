@@ -45,7 +45,8 @@ pub use keygen::{generate_self_signed_p12, KeyAlgorithm, KeygenOptions};
 pub use pdfinfo::PageGeometry;
 pub use sign::{sign_pdf, CertifyMode, SignOutcome, SignRequest, SignatureRect};
 pub use verify::{
-    page_geometries, verify_pdf, verify_pdf_with_trust, SignatureInfo, SignatureStatus, VerificationReport,
+    page_geometries, verify_pdf, verify_pdf_with_trust, SignatureInfo, SignatureStatus,
+    VerificationReport,
 };
 
 /// Inspect a PDF before signing: returns the number of pages, or a clean

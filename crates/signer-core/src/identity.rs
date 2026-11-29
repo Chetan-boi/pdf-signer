@@ -50,24 +50,29 @@ impl SigningIdentity {
     /// generic parse failure, so UIs can prompt the user again.
     pub fn from_p12_bytes(data: &[u8], password: &str) -> Result<Self> {
         let pfx = p12::PFX::parse(data).map_err(|_| {
-            SignerError::InvalidCertificate("the file is not a PKCS#12 (.p12/.pfx) container".into())
+            SignerError::InvalidCertificate(
+                "the file is not a PKCS#12 (.p12/.pfx) container".into(),
+            )
         })?;
         if !pfx.verify_mac(password) {
             return Err(SignerError::BadPassword);
         }
         let signer: Box<dyn CryptoSigner> = match EcdsaSigner::from_pfx(&pfx, password)? {
             Some(ec) => Box::new(ec),
-            None => Box::new(SoftwareSigner::from_pkcs12_data(data, password).map_err(|e| {
-                SignerError::InvalidCertificate(format!(
-                    "{e}. Supported keys are RSA and ECDSA P-256/P-384."
-                ))
-            })?),
+            None => Box::new(
+                SoftwareSigner::from_pkcs12_data(data, password).map_err(|e| {
+                    SignerError::InvalidCertificate(format!(
+                        "{e}. Supported keys are RSA and ECDSA P-256/P-384."
+                    ))
+                })?,
+            ),
         };
-        let cert = Certificate::from_der(signer.certificate_der())
-            .map_err(|e| SignerError::InvalidCertificate(format!("malformed X.509 certificate: {e}")))?;
+        let cert = Certificate::from_der(signer.certificate_der()).map_err(|e| {
+            SignerError::InvalidCertificate(format!("malformed X.509 certificate: {e}"))
+        })?;
         let subject = &cert.tbs_certificate.subject;
-        let common_name = name_attr(subject, OID_COMMON_NAME)
-            .unwrap_or_else(|| subject.to_string());
+        let common_name =
+            name_attr(subject, OID_COMMON_NAME).unwrap_or_else(|| subject.to_string());
         let not_after = chrono::DateTime::<chrono::Utc>::from(
             cert.tbs_certificate.validity.not_after.to_system_time(),
         )
@@ -136,13 +141,12 @@ impl EcdsaSigner {
     /// Returns `Ok(None)` when the key in the container is not an EC key.
     fn from_pfx(pfx: &p12::PFX, password: &str) -> Result<Option<Self>> {
         use p256::pkcs8::DecodePrivateKey;
-        let keys = pfx
-            .key_bags(password)
-            .map_err(|e| SignerError::InvalidCertificate(format!("cannot decrypt the private key: {e:?}")))?;
-        let key_der = keys
-            .into_iter()
-            .next()
-            .ok_or_else(|| SignerError::InvalidCertificate("the file contains no private key".into()))?;
+        let keys = pfx.key_bags(password).map_err(|e| {
+            SignerError::InvalidCertificate(format!("cannot decrypt the private key: {e:?}"))
+        })?;
+        let key_der = keys.into_iter().next().ok_or_else(|| {
+            SignerError::InvalidCertificate("the file contains no private key".into())
+        })?;
         let key = if let Ok(k) = p256::ecdsa::SigningKey::from_pkcs8_der(&key_der) {
             EcKey::P256(k)
         } else if let Ok(k) = p384::ecdsa::SigningKey::from_pkcs8_der(&key_der) {
@@ -150,11 +154,13 @@ impl EcdsaSigner {
         } else {
             return Ok(None);
         };
-        let chain = pfx
-            .cert_x509_bags(password)
-            .map_err(|e| SignerError::InvalidCertificate(format!("cannot read the certificates: {e:?}")))?;
+        let chain = pfx.cert_x509_bags(password).map_err(|e| {
+            SignerError::InvalidCertificate(format!("cannot read the certificates: {e:?}"))
+        })?;
         if chain.is_empty() {
-            return Err(SignerError::InvalidCertificate("the file contains no certificate".into()));
+            return Err(SignerError::InvalidCertificate(
+                "the file contains no certificate".into(),
+            ));
         }
         Ok(Some(Self { key, chain }))
     }

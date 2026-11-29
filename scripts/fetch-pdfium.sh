@@ -40,7 +40,7 @@ fetch() {
     *) echo "unknown platform '$platform'" >&2; exit 1 ;;
   esac
   local dest="$ROOT/libs/$platform"
-  if [[ -f "$dest/$lib" ]]; then
+  if [[ -f "$dest/$lib" && -d "$dest/licenses" ]]; then
     echo "libs/$platform/$lib already present"
     return
   fi
@@ -53,7 +53,11 @@ fetch() {
   tar -xzf "$tmp/$asset" -C "$tmp/x"
   mkdir -p "$dest"
   cp "$tmp/x/$src/$lib" "$dest/$lib"
-  [[ -f "$tmp/x/LICENSE" ]] && cp "$tmp/x/LICENSE" "$dest/PDFIUM_LICENSE"
+  # PDFium and its bundled third-party components, plus the pdfium-binaries build scripts' license.
+  rm -rf "$dest/licenses"
+  cp -R "$tmp/x/licenses" "$dest/licenses"
+  [[ -f "$tmp/x/LICENSE" ]] && cp "$tmp/x/LICENSE" "$dest/licenses/pdfium-binaries.txt"
+  rm -f "$dest/PDFIUM_LICENSE"
   echo "Installed libs/$platform/$lib"
 }
 

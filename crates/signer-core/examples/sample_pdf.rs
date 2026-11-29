@@ -20,7 +20,11 @@ struct Writer {
 
 impl Writer {
     fn new() -> Self {
-        Self { pages: Vec::new(), cur: String::new(), y: PAGE_H - 72.0 }
+        Self {
+            pages: Vec::new(),
+            cur: String::new(),
+            y: PAGE_H - 72.0,
+        }
     }
 
     fn ensure(&mut self, h: f64) {
@@ -41,7 +45,11 @@ impl Writer {
     }
 
     fn text(&mut self, font: &str, size: f64, x: f64, color: &str, s: &str) {
-        self.cur.push_str(&format!("{color} rg BT /{font} {size} Tf {x:.2} {:.2} Td ({}) Tj ET\n", self.y, esc(s)));
+        self.cur.push_str(&format!(
+            "{color} rg BT /{font} {size} Tf {x:.2} {:.2} Td ({}) Tj ET\n",
+            self.y,
+            esc(s)
+        ));
     }
 
     fn title(&mut self, s: &str, sub: &str) {
@@ -54,7 +62,10 @@ impl Writer {
     }
 
     fn rule(&mut self, r: f64, g: f64, b: f64, w: f64) {
-        self.cur.push_str(&format!("{r} {g} {b} RG {w} w {LEFT} {:.2} m {RIGHT} {:.2} l S\n", self.y, self.y));
+        self.cur.push_str(&format!(
+            "{r} {g} {b} RG {w} w {LEFT} {:.2} m {RIGHT} {:.2} l S\n",
+            self.y, self.y
+        ));
     }
 
     fn heading(&mut self, s: &str) {
@@ -71,7 +82,11 @@ impl Writer {
         let max = (RIGHT - LEFT) / size;
         let mut line = String::new();
         for word in s.split_whitespace() {
-            let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            let cand = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
             if text_width(&cand, false) > max && !line.is_empty() {
                 self.ensure(15.0);
                 self.text("F1", size, LEFT, "0.11 0.14 0.20", &line);
@@ -96,7 +111,11 @@ impl Writer {
         for (i, row) in rows.iter().enumerate() {
             let top = self.y + 14.0;
             if i == 0 {
-                self.cur.push_str(&format!("0.95 0.96 0.98 rg {LEFT} {:.2} {} {row_h} re f\n", top - row_h, RIGHT - LEFT));
+                self.cur.push_str(&format!(
+                    "0.95 0.96 0.98 rg {LEFT} {:.2} {} {row_h} re f\n",
+                    top - row_h,
+                    RIGHT - LEFT
+                ));
             }
             self.cur.push_str(&format!(
                 "0.87 0.89 0.93 RG 0.6 w {LEFT} {:.2} {} {row_h} re S\n",
@@ -116,21 +135,36 @@ impl Writer {
         self.ensure(120.0);
         self.y -= 70.0;
         for (x, who) in [(LEFT, "For the Provider"), (LEFT + 250.0, "For the Client")] {
-            self.cur.push_str(&format!("0.55 0.58 0.64 RG 0.6 w {x} {:.2} m {:.2} {:.2} l S\n", self.y, x + 210.0, self.y));
-            self.cur.push_str(&format!("0.42 0.45 0.50 rg BT /F1 9 Tf {x} {:.2} Td ({who}) Tj ET\n", self.y - 13.0));
+            self.cur.push_str(&format!(
+                "0.55 0.58 0.64 RG 0.6 w {x} {:.2} m {:.2} {:.2} l S\n",
+                self.y,
+                x + 210.0,
+                self.y
+            ));
+            self.cur.push_str(&format!(
+                "0.42 0.45 0.50 rg BT /F1 9 Tf {x} {:.2} Td ({who}) Tj ET\n",
+                self.y - 13.0
+            ));
         }
         self.y -= 30.0;
     }
 }
 
 fn esc(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)")
+    s.replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
 }
 
 fn main() {
-    let out = std::env::args().nth(1).unwrap_or_else(|| "agreement.pdf".into());
+    let out = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "agreement.pdf".into());
     let mut w = Writer::new();
-    w.title("Master Services Agreement", "Agreement No. MSA-2026-0418   |   Effective 1 December 2026");
+    w.title(
+        "Master Services Agreement",
+        "Agreement No. MSA-2026-0418   |   Effective 1 December 2026",
+    );
     w.para("This Master Services Agreement (the \"Agreement\") is entered into by and between Northwind Analytics GmbH, Friedrichstrasse 120, 10117 Berlin, Germany (the \"Provider\"), and Contoso Retail Ltd., 25 Harbour Road, London, United Kingdom (the \"Client\").");
     w.heading("1. Services");
     w.para("The Provider shall deliver the data platform services described in each Statement of Work (\"SOW\") agreed in writing by the parties. Each SOW forms part of this Agreement and sets out deliverables, milestones and acceptance criteria. In the event of a conflict, this Agreement prevails over any SOW unless the SOW expressly states otherwise.");
@@ -141,7 +175,11 @@ fn main() {
         ["Item", "Amount", "Due"],
         ["Platform onboarding", "EUR 18,000", "On signature"],
         ["Monthly subscription", "EUR 4,250", "Monthly in advance"],
-        ["Professional services", "EUR 1,200 per day", "Monthly in arrears"],
+        [
+            "Professional services",
+            "EUR 1,200 per day",
+            "Monthly in arrears",
+        ],
     ]);
     w.para("Invoices are payable within thirty (30) days of receipt. Late payments accrue interest at the statutory rate. All fees are exclusive of value added tax, which the Client shall pay at the applicable rate.");
     w.heading("4. Confidentiality");
@@ -167,7 +205,8 @@ fn main() {
         let mut stream = Stream::new(dictionary! {}, content.clone().into_bytes());
         let _ = stream.compress();
         let cid = doc.add_object(stream);
-        let pid = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "Contents" => cid });
+        let pid = doc
+            .add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "Contents" => cid });
         kids.push(Object::Reference(pid));
     }
     let count = kids.len() as i64;

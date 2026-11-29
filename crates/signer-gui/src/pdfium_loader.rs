@@ -24,7 +24,9 @@ pub fn platform_dir() -> &'static str {
 }
 
 pub fn library_file_name() -> String {
-    Pdfium::pdfium_platform_library_name().to_string_lossy().into_owned()
+    Pdfium::pdfium_platform_library_name()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Candidate paths, most specific first.
@@ -50,7 +52,12 @@ pub fn candidates() -> Vec<PathBuf> {
     }
     // Development builds also look in the source checkout.
     #[cfg(debug_assertions)]
-    out.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libs").join(platform_dir()).join(&lib));
+    out.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../libs")
+            .join(platform_dir())
+            .join(&lib),
+    );
     out
 }
 
@@ -80,7 +87,11 @@ pub fn bind() -> Result<&'static Pdfium, String> {
             Err(format!(
                 "The PDFium library ({}) could not be loaded.\n\nLocations tried:\n{}",
                 library_file_name(),
-                tried.iter().map(|t| format!("  - {t}")).collect::<Vec<_>>().join("\n")
+                tried
+                    .iter()
+                    .map(|t| format!("  - {t}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             ))
         }
     }
