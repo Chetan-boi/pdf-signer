@@ -1,0 +1,212 @@
+//! End-to-end signing and verification tests.
+
+mod common;
+
+use common::*;
+use signer_core::*;
+
+fn visible(page: u32, reason: &str) -> SignRequest {
+    SignRequest {
+        page,
+        rect: Some(SignatureRect { x: 72.0, y: 80.0, width: 240.0, height: 70.0 }),
+        reason: Some(reason.into()),
+        location: Some("Berlin, Germany".into()),
+        ..Default::default()
+    }
+}
+
+/// Requirement 1: a single certification signature with DocMDP P=2 verifies.
+#[test]
+fn single_certification_signature_verifies() {
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::Rsa2048, "alice-pw");
+
+    let out = sign_pdf(&pdf, &alice, &visible(0, "Author approval")).unwrap();
+    assert!(out.certified, "first signature must certify");
+    assert!(out.pdf.starts_with(&pdf), "original bytes must be preserved as a prefix");
+
+    let report = verify_pdf(&out.pdf).unwrap();
+    assert_eq!(report.signatures.len(), 1);
+    assert_eq!(report.docmdp_permission, Some(2));
+    let s = &report.signatures[0];
+    assert_eq!(s.status, SignatureStatus::Valid, "notes: {:?}", s.notes);
+    assert_eq!(s.certification, Some(2));
+    assert_eq!(s.signer_cn, "Alice Example");
+    assert!(s.crypto_ok && s.covers_whole_document && s.self_signed);
+    assert_eq!(s.reason.as_deref(), Some("Author approval"));
+    assert_eq!(s.location.as_deref(), Some("Berlin, Germany"));
+    assert_eq!(s.page, Some(0));
+    assert!(report.all_valid());
+
+    // The DocMDP structures are where Acrobat expects them.
+    let text = String::from_utf8_lossy(&out.pdf);
+    assert!(text.contains("/TransformMethod /DocMDP"));
+    assert!(text.contains("/P 2"));
+    assert!(text.contains("/Perms <</DocMDP"));
+    assert!(text.contains("/SubFilter /ETSI.CAdES.detached"));
+}
+
+/// Requirement 2: a counter-signature with a second certificate verifies for both signers.
+#[test]
+fn countersignature_verifies_for_both_signers() {
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::Rsa2048, "alice-pw");
+    let (_, bob) = identity("Bob Reviewer", KeyAlgorithm::EcdsaP256, "bob-pw");
+
+    let first = sign_pdf(&pdf, &alice, &visible(0, "Author")).unwrap();
+    let second = sign_pdf(&first.pdf, &bob, &visible(1, "Reviewer")).unwrap();
+    assert!(first.certified);
+    assert!(!second.certified, "second signature must be an approval signature");
+    assert!(second.pdf.starts_with(&first.pdf), "first revision must be untouched");
+    assert_ne!(first.field_name, second.field_name);
+
+    let report = verify_pdf(&second.pdf).unwrap();
+    assert_eq!(report.signatures.len(), 2);
+    let (a, b) = (&report.signatures[0], &report.signatures[1]);
+    assert_eq!(a.signer_cn, "Alice Example");
+    assert_eq!(b.signer_cn, "Bob Reviewer");
+    assert_eq!(a.status, SignatureStatus::Valid, "alice: {:?}", a.notes);
+    assert_eq!(b.status, SignatureStatus::Valid, "bob: {:?}", b.notes);
+    assert_eq!(a.certification, Some(2));
+    assert_eq!(b.certification, None);
+    assert!(!a.covers_whole_document && b.covers_whole_document);
+    assert_eq!(b.page, Some(1));
+    assert!(report.all_valid());
+
+    // The second revision appends a new AcroForm revision instead of editing the first.
+    let tail = String::from_utf8_lossy(&second.pdf[first.pdf.len()..]).into_owned();
+    assert!(!tail.contains("/DocMDP"), "approval revision must not rewrite DocMDP data");
+}
+
+/// Requirement 3: flipping one byte of the original content stream breaks both signatures.
+#[test]
+fn flipping_a_content_byte_fails_both_signatures() {
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::Rsa2048, "alice-pw");
+    let (_, bob) = identity("Bob Reviewer", KeyAlgorithm::EcdsaP256, "bob-pw");
+    let first = sign_pdf(&pdf, &alice, &visible(0, "Author")).unwrap();
+    let mut signed = sign_pdf(&first.pdf, &bob, &visible(1, "Reviewer")).unwrap().pdf;
+
+    let off = marker_offset(&pdf);
+    assert!(off < pdf.len(), "marker is in the original revision");
+    signed[off] ^= 0x01; // 'O' -> 'N'
+
+    let report = verify_pdf(&signed).unwrap();
+    assert_eq!(report.signatures.len(), 2);
+    for s in &report.signatures {
+        assert_eq!(s.status, SignatureStatus::Tampered, "{} should be tampered: {:?}", s.signer_cn, s.notes);
+        assert!(!s.crypto_ok);
+    }
+    assert!(!report.all_valid());
+}
+
+#[test]
+fn works_with_xref_stream_documents() {
+    let pdf = sample_pdf(true);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::EcdsaP256, "pw");
+    let (_, bob) = identity("Bob Reviewer", KeyAlgorithm::EcdsaP256, "pw");
+    let first = sign_pdf(&pdf, &alice, &visible(0, "One")).unwrap();
+    let second = sign_pdf(&first.pdf, &bob, &visible(0, "Two")).unwrap();
+    let tail = &second.pdf[first.pdf.len()..];
+    assert!(String::from_utf8_lossy(tail).contains("/Type /XRef"), "xref stream style is kept");
+    let report = verify_pdf(&second.pdf).unwrap();
+    assert!(report.all_valid(), "{:#?}", report.signatures.iter().map(|s| &s.notes).collect::<Vec<_>>());
+}
+
+#[test]
+fn invisible_signature_verifies() {
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::EcdsaP256, "pw");
+    let out = sign_pdf(&pdf, &alice, &SignRequest::default()).unwrap();
+    let report = verify_pdf(&out.pdf).unwrap();
+    assert!(report.all_valid());
+    assert_eq!(report.signatures[0].rect, None);
+}
+
+#[test]
+fn appended_content_change_after_signing_is_tampering() {
+    // An attacker appends an unsigned incremental update that replaces the page content.
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::EcdsaP256, "pw");
+    let signed = sign_pdf(&pdf, &alice, &visible(0, "Author")).unwrap().pdf;
+
+    let doc = lopdf::Document::load_mem(&signed).unwrap();
+    let page_id = *doc.get_pages().get(&1).unwrap();
+    let content_id = doc.get_page_contents(page_id)[0];
+    let mut objects = std::collections::BTreeMap::new();
+    objects.insert(
+        content_id,
+        lopdf::Object::Stream(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            b"BT /F1 18 Tf 72 720 Td (Forged text) Tj ET".to_vec(),
+        )),
+    );
+    let mut forged = signed.clone();
+    forged.extend(append_unsigned_update(&signed, &doc, &objects));
+
+    let report = verify_pdf(&forged).unwrap();
+    let s = &report.signatures[0];
+    assert!(s.crypto_ok, "the original signed bytes are still intact");
+    assert_eq!(s.status, SignatureStatus::Tampered, "{:?}", s.notes);
+    assert!(s.content_modified_after);
+    assert!(report.unsigned_changes_after_last_signature);
+}
+
+#[test]
+fn wrong_password_is_reported() {
+    let (p12, _) = identity("Carol", KeyAlgorithm::EcdsaP256, "right");
+    let err = SigningIdentity::from_p12_bytes(&p12, "wrong").unwrap_err();
+    assert!(matches!(err, SignerError::BadPassword), "{err:?}");
+    let err = SigningIdentity::from_p12_bytes(b"not a p12", "x").unwrap_err();
+    assert!(matches!(err, SignerError::InvalidCertificate(_)), "{err:?}");
+}
+
+#[test]
+fn rejects_bad_page_and_rect() {
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice", KeyAlgorithm::EcdsaP256, "pw");
+    let err = sign_pdf(&pdf, &alice, &visible(5, "x")).unwrap_err();
+    assert!(matches!(err, SignerError::PageOutOfRange { page: 6, count: 2 }), "{err:?}");
+    let mut req = visible(0, "x");
+    req.rect = Some(SignatureRect { x: 2000.0, y: 2000.0, width: 100.0, height: 40.0 });
+    assert!(matches!(sign_pdf(&pdf, &alice, &req).unwrap_err(), SignerError::InvalidRect(_)));
+}
+
+#[test]
+fn unsigned_pdf_has_no_signatures() {
+    let report = verify_pdf(&sample_pdf(false)).unwrap();
+    assert!(report.signatures.is_empty());
+    assert!(!report.all_valid());
+}
+
+#[test]
+fn garbage_is_not_a_pdf() {
+    assert!(matches!(inspect_pdf(b"hello").unwrap_err(), SignerError::InvalidPdf(_)));
+}
+
+/// Minimal classic-xref incremental update, used to simulate an attacker.
+fn append_unsigned_update(
+    original: &[u8],
+    doc: &lopdf::Document,
+    objects: &std::collections::BTreeMap<lopdf::ObjectId, lopdf::Object>,
+) -> Vec<u8> {
+    use std::io::Write;
+    let prev = signer_core::incremental::last_startxref(original).unwrap();
+    let mut out = Vec::new();
+    let mut entries = Vec::new();
+    for (id, obj) in objects {
+        entries.push((*id, original.len() + out.len()));
+        writeln!(out, "{} {} obj", id.0, id.1).unwrap();
+        signer_core::incremental::serialize(&mut out, obj);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = original.len() + out.len();
+    out.extend_from_slice(b"xref\n");
+    for (id, off) in &entries {
+        write!(out, "{} 1\n{:010} {:05} n\r\n", id.0, off, id.1).unwrap();
+    }
+    let size = doc.trailer.get(b"Size").unwrap().as_i64().unwrap();
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    write!(out, "trailer\n<</Size {size}/Root {} {} R/Prev {prev}>>\nstartxref\n{xref}\n%%EOF\n", root.0, root.1).unwrap();
+    out
+}

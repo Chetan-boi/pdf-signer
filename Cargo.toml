@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/signer-core", "crates/signer-cli", "crates/signer-gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Chetan Sharma"]
+
+# RSA key generation and PDF rasterisation are slow in unoptimised builds.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
