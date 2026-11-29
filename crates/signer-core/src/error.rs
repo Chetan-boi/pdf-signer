@@ -47,6 +47,9 @@ pub enum SignerError {
     #[error("Verification failed: {0}")]
     Verify(String),
 
+    #[error("The image could not be read: {0}")]
+    InvalidImage(String),
+
     #[error("Certificate generation failed: {0}")]
     KeyGen(String),
 }

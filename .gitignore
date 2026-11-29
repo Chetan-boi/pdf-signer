@@ -5,3 +5,7 @@
 .DS_Store
 
 CLAUDE_READ_THIS.md
+
+# Organisation logos are loaded at runtime and never committed.
+/branding/*
+!/branding/README.md

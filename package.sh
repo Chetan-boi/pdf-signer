@@ -14,6 +14,7 @@
 #   PDF Signer.app/Contents/MacOS/pdf-signer          CLI executable
 #   PDF Signer.app/Contents/Frameworks/libpdfium.dylib
 #   PDF Signer.app/Contents/Resources/AppIcon.icns
+#   PDF Signer.app/Contents/Resources/branding/       logos from ./branding, if any
 # The GUI looks for PDFium in ../Frameworks relative to its executable, so the
 # bundle runs anywhere without further setup.
 set -euo pipefail
@@ -89,6 +90,16 @@ cp assets/icon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 mkdir -p "$APP/Contents/Resources/ThirdPartyLicenses"
 cp -R "libs/${LIB_PLATFORMS[0]}/licenses" "$APP/Contents/Resources/ThirdPartyLicenses/pdfium"
+
+# Organisation logos from branding/ (gitignored) make an internal build with
+# the logos preinstalled; public builds have none.
+logos=()
+while IFS= read -r -d '' f; do logos+=("$f"); done < <(find branding -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.tif' -o -iname '*.tiff' \) -print0 2>/dev/null)
+if [[ ${#logos[@]} -gt 0 ]]; then
+  mkdir -p "$APP/Contents/Resources/branding"
+  cp "${logos[@]}" "$APP/Contents/Resources/branding/"
+  echo "==> Bundled ${#logos[@]} logo(s) from branding/"
+fi
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

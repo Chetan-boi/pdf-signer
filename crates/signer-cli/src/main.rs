@@ -7,8 +7,9 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use signer_core::{
-    generate_self_signed_p12, sign_pdf, verify_pdf_with_trust, CertifyMode, KeyAlgorithm,
-    KeygenOptions, SignRequest, SignatureRect, SignatureStatus, SigningIdentity,
+    generate_self_signed_p12, sign_pdf, verify_pdf_with_trust, AppearancePreset, CertifyMode,
+    KeyAlgorithm, KeygenOptions, LogoImage, SignRequest, SignatureRect, SignatureStatus,
+    SigningIdentity,
 };
 
 #[derive(Parser)]
@@ -95,9 +96,24 @@ struct SignArgs {
     /// Signing location
     #[arg(long)]
     location: Option<String>,
-    /// Contact information
+    /// Contact information (default: the e-mail and mobile number)
     #[arg(long)]
     contact: Option<String>,
+    /// Name shown in the box when it differs from the certificate name
+    #[arg(long)]
+    name: Option<String>,
+    /// E-mail address shown in the box
+    #[arg(long)]
+    email: Option<String>,
+    /// Mobile number shown in the box
+    #[arg(long)]
+    mobile: Option<String>,
+    /// Box design: classic, minimal, stamp, logo-watermark or logo-side
+    #[arg(long, default_value = "classic")]
+    style: AppearancePreset,
+    /// Logo image (PNG, JPEG or TIFF) for the logo styles
+    #[arg(long, value_name = "IMAGE")]
+    logo: Option<PathBuf>,
     /// Signature field name (default: next free SignatureN)
     #[arg(long)]
     field: Option<String>,
@@ -237,6 +253,16 @@ fn sign(a: SignArgs) -> Result<()> {
         reason: a.reason,
         location: a.location,
         contact_info: a.contact,
+        name: a.name,
+        email: a.email,
+        mobile: a.mobile,
+        preset: a.style,
+        logo: match &a.logo {
+            Some(p) => Some(
+                LogoImage::from_file(p).with_context(|| format!("reading logo {}", p.display()))?,
+            ),
+            None => None,
+        },
         certify: if a.no_certify {
             CertifyMode::Never
         } else {

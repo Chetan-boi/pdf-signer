@@ -7,7 +7,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use underskrift::cms::builder::PdfCmsBuilder;
 use underskrift::CmsProfile;
 
-use crate::appearance::{self, AppearanceText};
+use crate::appearance::{self, AppearancePreset, AppearanceText, LogoImage};
 use crate::error::{Result, SignerError};
 use crate::identity::SigningIdentity;
 use crate::incremental::{self, SigDictSpec, TrailerInfo};
@@ -45,6 +45,16 @@ pub struct SignRequest {
     pub reason: Option<String>,
     pub location: Option<String>,
     pub contact_info: Option<String>,
+    /// Display name shown in the box (when it differs from the certificate CN).
+    pub name: Option<String>,
+    /// E-mail address shown in the box.
+    pub email: Option<String>,
+    /// Phone number shown in the box.
+    pub mobile: Option<String>,
+    /// Visual design of the signature box.
+    pub preset: AppearancePreset,
+    /// Logo drawn by the logo presets.
+    pub logo: Option<LogoImage>,
     pub certify: CertifyMode,
     /// Field name; defaults to the first free `SignatureN`.
     pub field_name: Option<String>,
@@ -132,7 +142,14 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     let mut objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
 
     let signing_time = req.signing_time.unwrap_or_else(Utc::now);
-    let date_iso = signing_time.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    // ISO-8601 with milliseconds for the visible box; /M carries whole seconds.
+    let date_iso = signing_time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    if rect.is_some() && req.preset.needs_logo() && req.logo.is_none() {
+        return Err(SignerError::Signing(format!(
+            "the \"{}\" style needs a logo image",
+            req.preset.label()
+        )));
+    }
     let field_name = req
         .field_name
         .clone()
@@ -150,6 +167,9 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
             let text = AppearanceText {
                 signer_cn: identity.common_name.clone(),
                 date_iso: date_iso.clone(),
+                name: req.name.clone(),
+                email: req.email.clone(),
+                mobile: req.mobile.clone(),
                 reason: req.reason.clone(),
                 location: req.location.clone(),
             };
@@ -161,7 +181,10 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
             } else {
                 (r.width, r.height)
             };
-            let content = appearance::content_stream(bw, bh, &text);
+            let logo = req.logo.as_ref().filter(|_| req.preset.needs_logo());
+            let shapes =
+                appearance::compose(bw, bh, &text, req.preset, logo.map(LogoImage::aspect));
+            let content = appearance::content_stream_for(&shapes);
             let f1 = alloc();
             let f2 = alloc();
             objects.insert(f1, Object::Dictionary(standard_font("Helvetica")));
@@ -171,13 +194,37 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
             fonts.set(appearance::FONT_BOLD, Object::Reference(f2));
             let mut res = Dictionary::new();
             res.set("Font", Object::Dictionary(fonts));
-            res.set(
-                "ProcSet",
-                Object::Array(vec![
-                    Object::Name(b"PDF".to_vec()),
-                    Object::Name(b"Text".to_vec()),
-                ]),
-            );
+            let mut procset = vec![
+                Object::Name(b"PDF".to_vec()),
+                Object::Name(b"Text".to_vec()),
+            ];
+            if let Some(logo) = logo.filter(|_| appearance::uses_image(&shapes)) {
+                let (img, smask) = image_xobject(logo);
+                let img_id = alloc();
+                let mut img = img;
+                if let Some(mask) = smask {
+                    let mask_id = alloc();
+                    objects.insert(mask_id, Object::Stream(mask));
+                    img.dict.set("SMask", Object::Reference(mask_id));
+                }
+                objects.insert(img_id, Object::Stream(img));
+                let mut xobjects = Dictionary::new();
+                xobjects.set(appearance::IMAGE, Object::Reference(img_id));
+                res.set("XObject", Object::Dictionary(xobjects));
+                procset.push(Object::Name(b"ImageC".to_vec()));
+                let mut states = Dictionary::new();
+                for o in appearance::opacities(&shapes) {
+                    let mut gs = Dictionary::new();
+                    gs.set("Type", Object::Name(b"ExtGState".to_vec()));
+                    gs.set("ca", Object::Real(o as f32));
+                    gs.set("CA", Object::Real(o as f32));
+                    states.set(appearance::gs_name(o), Object::Dictionary(gs));
+                }
+                if !states.is_empty() {
+                    res.set("ExtGState", Object::Dictionary(states));
+                }
+            }
+            res.set("ProcSet", Object::Array(procset));
             let mut xobj = form_xobject(bw, bh, Some(res), content);
             if let Some(m) = rotation_matrix(rot) {
                 xobj.dict.set(
@@ -311,7 +358,18 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     if let Some(l) = req.location.as_deref().filter(|s| !s.trim().is_empty()) {
         sig.set("Location", incremental::text_string(l.trim()));
     }
-    if let Some(c) = req.contact_info.as_deref().filter(|s| !s.trim().is_empty()) {
+    let contact = req
+        .contact_info
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let parts: Vec<&str> = [&req.email, &req.mobile]
+                .into_iter()
+                .filter_map(|v| v.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        });
+    if let Some(c) = contact.as_deref() {
         sig.set("ContactInfo", incremental::text_string(c.trim()));
     }
     if certify {
@@ -427,6 +485,29 @@ fn rotation_matrix(rotate: i64) -> Option<[i64; 6]> {
         270 => Some([0, -1, 1, 0, 0, 0]),
         _ => None,
     }
+}
+
+/// Build the image XObject (and soft mask) for a logo.
+fn image_xobject(logo: &LogoImage) -> (Stream, Option<Stream>) {
+    let image_dict = |cs: &str| {
+        let mut d = Dictionary::new();
+        d.set("Type", Object::Name(b"XObject".to_vec()));
+        d.set("Subtype", Object::Name(b"Image".to_vec()));
+        d.set("Width", Object::Integer(i64::from(logo.width)));
+        d.set("Height", Object::Integer(i64::from(logo.height)));
+        d.set("ColorSpace", Object::Name(cs.as_bytes().to_vec()));
+        d.set("BitsPerComponent", Object::Integer(8));
+        d.set("Interpolate", Object::Boolean(true));
+        d
+    };
+    let mut img = Stream::new(image_dict("DeviceRGB"), logo.rgb.clone());
+    let _ = img.compress();
+    let mask = logo.alpha.as_ref().map(|a| {
+        let mut m = Stream::new(image_dict("DeviceGray"), a.clone());
+        let _ = m.compress();
+        m
+    });
+    (img, mask)
 }
 
 fn standard_font(base: &str) -> Dictionary {

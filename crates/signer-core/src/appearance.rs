@@ -1,126 +1,553 @@
-//! Vector appearance stream for a visible signature widget.
+//! Visible signature appearances.
 //!
-//! The box is drawn with plain PDF path and text operators using the
-//! standard 14 Helvetica fonts (no embedding needed), and the text is sized to
-//! fit the rectangle exactly using the Helvetica AFM metrics.
+//! An appearance is first composed into a small list of [`Shape`]s (rectangles,
+//! lines, an optional logo image and text runs) in box coordinates with the
+//! origin at the bottom-left. The same list is turned into a PDF content
+//! stream by [`content_stream`] and painted on screen by the desktop app, so
+//! the preview and the signed output always match.
+//!
+//! Text uses the standard 14 Helvetica fonts (no embedding needed) and is
+//! sized with the Helvetica AFM metrics so it fits the box exactly.
 
 use std::io::Write;
 
+use crate::error::{Result, SignerError};
 use crate::incremental::write_real;
 
-/// The text lines shown in the signature box.
-#[derive(Debug, Clone)]
+/// The information shown in the signature box. Presets never contain any of
+/// this: every personal field is supplied when signing.
+#[derive(Debug, Clone, Default)]
 pub struct AppearanceText {
+    /// Common name from the signing certificate.
     pub signer_cn: String,
-    /// ISO-8601 UTC timestamp, e.g. `2026-11-29T10:15:30Z`.
+    /// ISO-8601 UTC timestamp, e.g. `2026-11-29T10:15:30.123Z`.
     pub date_iso: String,
+    /// Display name, shown when it differs from the certificate name.
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub mobile: Option<String>,
     pub reason: Option<String>,
     pub location: Option<String>,
 }
 
+fn non_empty(v: &Option<String>) -> Option<&str> {
+    v.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
 impl AppearanceText {
-    /// The lines in display order. The first is drawn in bold.
+    /// The lines in display order. The first is the title.
     pub fn lines(&self) -> Vec<String> {
-        let mut v = vec![
-            format!("Digitally signed by {}", self.signer_cn),
-            format!("Date: {}", self.date_iso),
-        ];
-        if let Some(r) = self.reason.as_deref().filter(|s| !s.trim().is_empty()) {
-            v.push(format!("Reason: {}", r.trim()));
+        let mut v = vec![format!("Digitally signed by {}", self.signer_cn)];
+        if let Some(n) = non_empty(&self.name).filter(|n| *n != self.signer_cn.trim()) {
+            v.push(format!("Name: {n}"));
         }
-        if let Some(l) = self.location.as_deref().filter(|s| !s.trim().is_empty()) {
-            v.push(format!("Location: {}", l.trim()));
+        if let Some(e) = non_empty(&self.email) {
+            v.push(format!("Email: {e}"));
+        }
+        if let Some(m) = non_empty(&self.mobile) {
+            v.push(format!("Mobile: {m}"));
+        }
+        v.push(format!("Date: {}", self.date_iso));
+        if let Some(r) = non_empty(&self.reason) {
+            v.push(format!("Reason: {r}"));
+        }
+        if let Some(l) = non_empty(&self.location) {
+            v.push(format!("Location: {l}"));
         }
         v
     }
 }
 
+/// Built-in appearance designs. None of them carries personal data; the
+/// logo presets draw an image supplied at signing time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum AppearancePreset {
+    /// Light panel with an accent bar.
+    #[default]
+    Classic,
+    /// White panel with a hairline border.
+    Minimal,
+    /// Centered text inside a double border.
+    Stamp,
+    /// The logo, faded, behind the text.
+    LogoWatermark,
+    /// The logo in a column on the left, text on the right.
+    LogoSide,
+}
+
+impl AppearancePreset {
+    pub const ALL: [AppearancePreset; 5] = [
+        Self::Classic,
+        Self::Minimal,
+        Self::Stamp,
+        Self::LogoWatermark,
+        Self::LogoSide,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Minimal => "Minimal",
+            Self::Stamp => "Stamp",
+            Self::LogoWatermark => "Logo watermark",
+            Self::LogoSide => "Logo side",
+        }
+    }
+
+    /// Identifier used on the command line and in settings.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Minimal => "minimal",
+            Self::Stamp => "stamp",
+            Self::LogoWatermark => "logo-watermark",
+            Self::LogoSide => "logo-side",
+        }
+    }
+
+    pub fn needs_logo(self) -> bool {
+        matches!(self, Self::LogoWatermark | Self::LogoSide)
+    }
+}
+
+impl std::str::FromStr for AppearancePreset {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.id().eq_ignore_ascii_case(s.trim()))
+            .ok_or_else(|| {
+                format!(
+                    "unknown style '{s}' (use {})",
+                    Self::ALL.map(|p| p.id()).join(", ")
+                )
+            })
+    }
+}
+
+/// A decoded logo, ready to embed as an image XObject.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LogoImage {
+    pub width: u32,
+    pub height: u32,
+    /// 8-bit RGB samples, row-major.
+    pub rgb: Vec<u8>,
+    /// 8-bit alpha samples, if the logo has transparency.
+    pub alpha: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for LogoImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LogoImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("alpha", &self.alpha.is_some())
+            .finish()
+    }
+}
+
+/// Longest edge of an embedded logo, in pixels. Larger images are downscaled;
+/// at typical signature sizes this is still well above 300 dpi.
+const MAX_LOGO_EDGE: u32 = 900;
+
+impl LogoImage {
+    /// Decode a PNG, JPEG or TIFF image.
+    ///
+    /// Images without an alpha channel get one derived from their background:
+    /// near-white pixels become transparent (with a soft edge), so logos on a
+    /// white canvas sit cleanly on any appearance background.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let img =
+            image::load_from_memory(bytes).map_err(|e| SignerError::InvalidImage(e.to_string()))?;
+        let had_alpha = img.color().has_alpha();
+        let mut rgba = img.to_rgba8();
+        if rgba.width() == 0 || rgba.height() == 0 {
+            return Err(SignerError::InvalidImage("the image is empty".into()));
+        }
+        if !had_alpha {
+            // Distance from white decides opacity; un-blend the colour so
+            // anti-aliased edges keep their hue instead of turning pale.
+            for p in rgba.pixels_mut() {
+                let [r, g, b, _] = p.0;
+                let d = 255 - r.min(g).min(b);
+                let a = (u32::from(d) * 255 / 48).min(255) as u8;
+                let unblend = |c: u8| -> u8 {
+                    if a == 0 {
+                        return 255;
+                    }
+                    let af = f32::from(a) / 255.0;
+                    ((f32::from(c) - 255.0 * (1.0 - af)) / af).clamp(0.0, 255.0) as u8
+                };
+                p.0 = [unblend(r), unblend(g), unblend(b), a];
+            }
+        }
+
+        // Trim fully transparent borders so the logo fills its slot.
+        let (w, h) = rgba.dimensions();
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
+        for (x, y, p) in rgba.enumerate_pixels() {
+            if p.0[3] > 8 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+        if x0 > x1 || y0 > y1 {
+            return Err(SignerError::InvalidImage("the image is blank".into()));
+        }
+        if (x0, y0, x1, y1) != (0, 0, w - 1, h - 1) {
+            rgba = image::imageops::crop_imm(&rgba, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image();
+        }
+
+        let (w, h) = rgba.dimensions();
+        if w.max(h) > MAX_LOGO_EDGE {
+            let scale = f64::from(MAX_LOGO_EDGE) / f64::from(w.max(h));
+            let (nw, nh) = (
+                ((f64::from(w) * scale).round() as u32).max(1),
+                ((f64::from(h) * scale).round() as u32).max(1),
+            );
+            rgba = image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Lanczos3);
+        }
+        let (width, height) = rgba.dimensions();
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        let mut alpha = Vec::with_capacity((width * height) as usize);
+        for p in rgba.pixels() {
+            rgb.extend_from_slice(&p.0[..3]);
+            alpha.push(p.0[3]);
+        }
+        let opaque = alpha.iter().all(|&a| a == 255);
+        Ok(Self {
+            width,
+            height,
+            rgb,
+            alpha: (!opaque).then_some(alpha),
+        })
+    }
+
+    /// Load from a file.
+    pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        Self::from_bytes(&std::fs::read(path)?)
+    }
+
+    /// Width divided by height.
+    pub fn aspect(&self) -> f64 {
+        f64::from(self.width) / f64::from(self.height.max(1))
+    }
+
+    /// Unpremultiplied RGBA samples (for on-screen previews).
+    pub fn rgba(&self) -> Vec<u8> {
+        let n = (self.width * self.height) as usize;
+        let mut out = Vec::with_capacity(n * 4);
+        for i in 0..n {
+            out.extend_from_slice(&self.rgb[i * 3..i * 3 + 3]);
+            out.push(self.alpha.as_ref().map_or(255, |a| a[i]));
+        }
+        out
+    }
+}
+
+/// An RGB colour with components in `0.0..=1.0`.
+pub type Rgb = [f64; 3];
+
+/// One drawing primitive, in box coordinates (origin bottom-left, PDF points).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    Rect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        radius: f64,
+        fill: Option<Rgb>,
+        stroke: Option<(Rgb, f64)>,
+    },
+    Line {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        color: Rgb,
+        width: f64,
+    },
+    /// The logo, drawn into the given rectangle with the given opacity.
+    Image {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        opacity: f64,
+    },
+    /// A line of text; `(x, y)` is the start of its baseline.
+    Text {
+        x: f64,
+        y: f64,
+        size: f64,
+        bold: bool,
+        color: Rgb,
+        text: String,
+    },
+}
+
 /// Resource names used by the content stream.
 pub const FONT_REGULAR: &str = "F1";
 pub const FONT_BOLD: &str = "F2";
+pub const IMAGE: &str = "Im1";
 
-/// Colours (DeviceRGB) of the appearance.
-const BG: [f64; 3] = [0.965, 0.973, 0.992];
-const BORDER: [f64; 3] = [0.239, 0.353, 0.643];
-const ACCENT: [f64; 3] = [0.165, 0.290, 0.612];
-const TITLE: [f64; 3] = [0.102, 0.165, 0.341];
-const BODY: [f64; 3] = [0.20, 0.22, 0.27];
+const ACCENT: Rgb = [0.165, 0.290, 0.612];
+const BORDER: Rgb = [0.239, 0.353, 0.643];
+const TITLE: Rgb = [0.102, 0.165, 0.341];
+const BODY: Rgb = [0.20, 0.22, 0.27];
+const MUTED_BORDER: Rgb = [0.74, 0.76, 0.80];
+const WHITE: Rgb = [1.0, 1.0, 1.0];
+const LEADING: f64 = 1.25;
+/// Cap height and descender of Helvetica, in ems.
+const CAP: f64 = 0.72;
+const DESC: f64 = 0.21;
 
-/// Layout of the text, exposed so the GUI preview matches the PDF output.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TextLayout {
-    pub font_size: f64,
-    pub padding: f64,
-    pub accent_width: f64,
-    /// Baseline origin (x, y) of each line, in box coordinates (bottom-left origin).
-    pub baselines: Vec<(f64, f64)>,
-    /// Lines after truncation to fit.
-    pub lines: Vec<String>,
+/// Compose the appearance of a `width` x `height` box.
+///
+/// `logo_aspect` is the logo's width/height; logo presets without a logo are
+/// laid out as if the logo were absent.
+pub fn compose(
+    width: f64,
+    height: f64,
+    text: &AppearanceText,
+    preset: AppearancePreset,
+    logo_aspect: Option<f64>,
+) -> Vec<Shape> {
+    let lines = text.lines();
+    let short = width.min(height);
+    let pad = (short * 0.08).clamp(1.5, 8.0);
+    let border_w = (short * 0.01).clamp(0.5, 1.0);
+    let mut s = Vec::new();
+    let frame = |fill: Rgb, stroke: Rgb, w: f64, radius: f64| Shape::Rect {
+        x: w / 2.0,
+        y: w / 2.0,
+        w: width - w,
+        h: height - w,
+        radius,
+        fill: Some(fill),
+        stroke: Some((stroke, w)),
+    };
+
+    match preset {
+        AppearancePreset::Classic => {
+            let accent_w = (width * 0.012).clamp(1.0, 3.5);
+            s.push(frame([0.965, 0.973, 0.992], BORDER, border_w, 0.0));
+            s.push(Shape::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: accent_w,
+                h: height,
+                radius: 0.0,
+                fill: Some(ACCENT),
+                stroke: None,
+            });
+            let left = accent_w + pad * 1.6;
+            s.extend(fit_text(
+                left,
+                pad,
+                width - left - pad,
+                height - 2.0 * pad,
+                &lines,
+                false,
+                TITLE,
+                BODY,
+            ));
+        }
+        AppearancePreset::Minimal => {
+            s.push(frame(WHITE, MUTED_BORDER, 0.5, 0.0));
+            s.extend(fit_text(
+                pad,
+                pad,
+                width - 2.0 * pad,
+                height - 2.0 * pad,
+                &lines,
+                false,
+                [0.12, 0.13, 0.16],
+                [0.30, 0.32, 0.36],
+            ));
+        }
+        AppearancePreset::Stamp => {
+            let r = (short * 0.10).min(6.0);
+            let outer = (short * 0.025).clamp(0.8, 1.6);
+            s.push(frame([0.972, 0.980, 0.996], ACCENT, outer, r));
+            let inset = outer + (short * 0.035).clamp(1.2, 3.0);
+            s.push(Shape::Rect {
+                x: inset,
+                y: inset,
+                w: width - 2.0 * inset,
+                h: height - 2.0 * inset,
+                radius: (r - inset / 2.0).max(0.0),
+                fill: None,
+                stroke: Some((ACCENT, outer * 0.45)),
+            });
+            let p = inset + pad * 0.8;
+            s.extend(fit_text(
+                p,
+                p,
+                width - 2.0 * p,
+                height - 2.0 * p,
+                &lines,
+                true,
+                ACCENT,
+                BODY,
+            ));
+        }
+        AppearancePreset::LogoWatermark => {
+            s.push(frame(WHITE, MUTED_BORDER, 0.5, 0.0));
+            if let Some(a) = logo_aspect {
+                let (iw, ih) = fit_aspect(width * 0.86, height * 0.80, a);
+                s.push(Shape::Image {
+                    x: (width - iw) / 2.0,
+                    y: (height - ih) / 2.0,
+                    w: iw,
+                    h: ih,
+                    opacity: 0.16,
+                });
+            }
+            s.extend(fit_text(
+                pad,
+                pad,
+                width - 2.0 * pad,
+                height - 2.0 * pad,
+                &lines,
+                false,
+                TITLE,
+                BODY,
+            ));
+        }
+        AppearancePreset::LogoSide => {
+            s.push(frame(WHITE, MUTED_BORDER, 0.5, 0.0));
+            let col = match logo_aspect {
+                Some(a) => (height * 0.62 * a).clamp(width * 0.18, width * 0.38),
+                None => 0.0,
+            };
+            if let Some(a) = logo_aspect {
+                let (iw, ih) = fit_aspect(col - pad, height - 2.0 * pad, a);
+                s.push(Shape::Image {
+                    x: pad + (col - pad - iw) / 2.0,
+                    y: (height - ih) / 2.0,
+                    w: iw,
+                    h: ih,
+                    opacity: 1.0,
+                });
+                s.push(Shape::Line {
+                    x1: col + pad * 0.6,
+                    y1: pad,
+                    x2: col + pad * 0.6,
+                    y2: height - pad,
+                    color: MUTED_BORDER,
+                    width: 0.6,
+                });
+            }
+            let left = if col > 0.0 { col + pad * 1.4 } else { pad };
+            s.extend(fit_text(
+                left,
+                pad,
+                width - left - pad,
+                height - 2.0 * pad,
+                &lines,
+                false,
+                TITLE,
+                BODY,
+            ));
+        }
+    }
+    s
 }
 
-/// Compute the font size and line positions for a `width` x `height` box.
-pub fn layout(width: f64, height: f64, lines: &[String]) -> TextLayout {
-    let short = width.min(height);
-    let padding = (short * 0.08).clamp(1.5, 8.0);
-    let accent_width = (width * 0.012).clamp(1.0, 3.5);
-    let text_left = padding + accent_width + padding * 0.6;
-    let avail_w = (width - text_left - padding).max(1.0);
-    let avail_h = (height - 2.0 * padding).max(1.0);
-    let n = lines.len().max(1) as f64;
-    const LEADING: f64 = 1.25;
+fn fit_aspect(max_w: f64, max_h: f64, aspect: f64) -> (f64, f64) {
+    let (max_w, max_h) = (max_w.max(0.0), max_h.max(0.0));
+    if max_w / max_h.max(1e-9) > aspect {
+        (max_h * aspect, max_h)
+    } else {
+        (max_w, max_w / aspect)
+    }
+}
 
-    // Vertical extent of a text block: cap height of the first line, the
-    // leading between lines, and the descender of the last one.
-    const CAP: f64 = 0.72;
-    const DESC: f64 = 0.21;
-    let size_h = avail_h / (CAP + DESC + LEADING * (n - 1.0));
+/// Size `lines` to fill the area `(x, y, w, h)` and centre them vertically.
+#[allow(clippy::too_many_arguments)]
+fn fit_text(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    lines: &[String],
+    center: bool,
+    title: Rgb,
+    body: Rgb,
+) -> Vec<Shape> {
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let n = lines.len().max(1) as f64;
+    let size_h = h / (CAP + DESC + LEADING * (n - 1.0));
     let size_w = lines
         .iter()
         .enumerate()
         .map(|(i, l)| {
-            let w = text_width(l, i == 0);
-            if w > 0.0 {
-                avail_w / w
+            let tw = text_width(l, i == 0);
+            if tw > 0.0 {
+                w / tw
             } else {
                 f64::INFINITY
             }
         })
         .fold(f64::INFINITY, f64::min);
-    let font_size = size_h.min(size_w).clamp(3.0, 14.0);
-
-    // When even the minimum size overflows, ellipsise the long lines.
-    let lines: Vec<String> = lines
+    let size = size_h.min(size_w).clamp(3.0, 14.0);
+    let line_h = size * LEADING;
+    let block_h = size * (CAP + DESC) + line_h * (n - 1.0);
+    let first = y + (h - block_h) / 2.0 + block_h - size * CAP;
+    lines
         .iter()
         .enumerate()
-        .map(|(i, l)| fit_line(l, i == 0, avail_w / font_size))
-        .collect();
+        .map(|(i, l)| {
+            let bold = i == 0;
+            let text = fit_line(l, bold, w / size);
+            let tw = text_width(&text, bold) * size;
+            Shape::Text {
+                x: if center { x + (w - tw) / 2.0 } else { x },
+                y: first - line_h * i as f64,
+                size,
+                bold,
+                color: if bold { title } else { body },
+                text,
+            }
+        })
+        .collect()
+}
 
-    let line_h = font_size * LEADING;
-    let block_h = font_size * (CAP + DESC) + line_h * (n - 1.0);
-    let bottom = (height - block_h) / 2.0;
-    let first = bottom + block_h - font_size * CAP;
-    let baselines = (0..lines.len())
-        .map(|i| (text_left, first - line_h * i as f64))
+/// Whether the shapes draw the logo.
+pub fn uses_image(shapes: &[Shape]) -> bool {
+    shapes.iter().any(|s| matches!(s, Shape::Image { .. }))
+}
+
+/// Opacity values used by images, for the `/ExtGState` resources.
+pub fn opacities(shapes: &[Shape]) -> Vec<f64> {
+    let mut v: Vec<f64> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Image { opacity, .. } if *opacity < 1.0 => Some(*opacity),
+            _ => None,
+        })
         .collect();
-    TextLayout {
-        font_size,
-        padding,
-        accent_width,
-        baselines,
-        lines,
-    }
+    v.dedup();
+    v
+}
+
+/// Name of the graphics state used for an opacity value.
+pub fn gs_name(opacity: f64) -> String {
+    format!("GS{}", (opacity * 100.0).round() as u32)
 }
 
 /// Build the content stream of the appearance Form XObject.
-pub fn content_stream(width: f64, height: f64, text: &AppearanceText) -> Vec<u8> {
-    let lines = text.lines();
-    let lay = layout(width, height, &lines);
+pub fn content_stream_for(shapes: &[Shape]) -> Vec<u8> {
     let mut b = Vec::new();
     let num = |b: &mut Vec<u8>, v: f64| {
         write_real(b, v);
         b.push(b' ');
     };
-    let rgb = |b: &mut Vec<u8>, c: [f64; 3], op: &str| {
+    let rgb = |b: &mut Vec<u8>, c: Rgb, op: &str| {
         for v in c {
             write_real(b, v);
             b.push(b' ');
@@ -128,50 +555,169 @@ pub fn content_stream(width: f64, height: f64, text: &AppearanceText) -> Vec<u8>
         b.extend_from_slice(op.as_bytes());
         b.push(b'\n');
     };
-
     b.extend_from_slice(b"q\n");
-    // Background
-    rgb(&mut b, BG, "rg");
-    b.extend_from_slice(b"0 0 ");
-    num(&mut b, width);
-    num(&mut b, height);
-    b.extend_from_slice(b"re f\n");
-    // Left accent bar
-    rgb(&mut b, ACCENT, "rg");
-    b.extend_from_slice(b"0 0 ");
-    num(&mut b, lay.accent_width);
-    num(&mut b, height);
-    b.extend_from_slice(b"re f\n");
-    // Border
-    let bw = (width.min(height) * 0.01).clamp(0.5, 1.0);
-    rgb(&mut b, BORDER, "RG");
-    num(&mut b, bw);
-    b.extend_from_slice(b"w\n");
-    num(&mut b, bw / 2.0);
-    num(&mut b, bw / 2.0);
-    num(&mut b, width - bw);
-    num(&mut b, height - bw);
-    b.extend_from_slice(b"re S\n");
-    // Clip text to the box
-    b.extend_from_slice(b"0 0 ");
-    num(&mut b, width);
-    num(&mut b, height);
-    b.extend_from_slice(b"re W n\n");
-
-    for (i, (line, (x, y))) in lay.lines.iter().zip(&lay.baselines).enumerate() {
-        b.extend_from_slice(b"BT\n");
-        rgb(&mut b, if i == 0 { TITLE } else { BODY }, "rg");
-        let _ = write!(b, "/{} ", if i == 0 { FONT_BOLD } else { FONT_REGULAR });
-        num(&mut b, lay.font_size);
-        b.extend_from_slice(b"Tf\n");
-        num(&mut b, *x);
-        num(&mut b, *y);
-        b.extend_from_slice(b"Td\n");
-        write_win_ansi_string(&mut b, line);
-        b.extend_from_slice(b" Tj\nET\n");
+    for shape in shapes {
+        match shape {
+            Shape::Rect {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                fill,
+                stroke,
+            } => {
+                b.extend_from_slice(b"q\n");
+                if let Some(c) = fill {
+                    rgb(&mut b, *c, "rg");
+                }
+                if let Some((c, lw)) = stroke {
+                    rgb(&mut b, *c, "RG");
+                    num(&mut b, *lw);
+                    b.extend_from_slice(b"w\n");
+                }
+                rect_path(&mut b, *x, *y, *w, *h, *radius);
+                b.extend_from_slice(match (fill.is_some(), stroke.is_some()) {
+                    (true, true) => b"B\n",
+                    (true, false) => b"f\n",
+                    (false, true) => b"S\n",
+                    (false, false) => b"n\n",
+                });
+                b.extend_from_slice(b"Q\n");
+            }
+            Shape::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+                width,
+            } => {
+                b.extend_from_slice(b"q\n");
+                rgb(&mut b, *color, "RG");
+                num(&mut b, *width);
+                b.extend_from_slice(b"w\n");
+                num(&mut b, *x1);
+                num(&mut b, *y1);
+                b.extend_from_slice(b"m ");
+                num(&mut b, *x2);
+                num(&mut b, *y2);
+                b.extend_from_slice(b"l S\nQ\n");
+            }
+            Shape::Image {
+                x,
+                y,
+                w,
+                h,
+                opacity,
+            } => {
+                b.extend_from_slice(b"q\n");
+                if *opacity < 1.0 {
+                    let _ = writeln!(b, "/{} gs", gs_name(*opacity));
+                }
+                num(&mut b, *w);
+                b.extend_from_slice(b"0 0 ");
+                num(&mut b, *h);
+                num(&mut b, *x);
+                num(&mut b, *y);
+                let _ = writeln!(b, "cm /{IMAGE} Do");
+                b.extend_from_slice(b"Q\n");
+            }
+            Shape::Text {
+                x,
+                y,
+                size,
+                bold,
+                color,
+                text,
+            } => {
+                b.extend_from_slice(b"BT\n");
+                rgb(&mut b, *color, "rg");
+                let _ = write!(b, "/{} ", if *bold { FONT_BOLD } else { FONT_REGULAR });
+                num(&mut b, *size);
+                b.extend_from_slice(b"Tf\n");
+                num(&mut b, *x);
+                num(&mut b, *y);
+                b.extend_from_slice(b"Td\n");
+                write_win_ansi_string(&mut b, text);
+                b.extend_from_slice(b" Tj\nET\n");
+            }
+        }
     }
     b.extend_from_slice(b"Q\n");
     b
+}
+
+/// Content stream of the Classic preset (kept for API compatibility).
+pub fn content_stream(width: f64, height: f64, text: &AppearanceText) -> Vec<u8> {
+    content_stream_for(&compose(
+        width,
+        height,
+        text,
+        AppearancePreset::Classic,
+        None,
+    ))
+}
+
+fn rect_path(b: &mut Vec<u8>, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let mut p = |s: String| b.extend_from_slice(s.as_bytes());
+    let f = |v: f64| {
+        let mut t = Vec::new();
+        write_real(&mut t, v);
+        String::from_utf8(t).unwrap_or_default()
+    };
+    if r <= 0.0 {
+        p(format!("{} {} {} {} re ", f(x), f(y), f(w), f(h)));
+        return;
+    }
+    let k = 0.5523 * r;
+    let (x1, y1) = (x + w, y + h);
+    p(format!("{} {} m ", f(x + r), f(y)));
+    p(format!(
+        "{} {} l {} {} {} {} {} {} c ",
+        f(x1 - r),
+        f(y),
+        f(x1 - r + k),
+        f(y),
+        f(x1),
+        f(y + r - k),
+        f(x1),
+        f(y + r)
+    ));
+    p(format!(
+        "{} {} l {} {} {} {} {} {} c ",
+        f(x1),
+        f(y1 - r),
+        f(x1),
+        f(y1 - r + k),
+        f(x1 - r + k),
+        f(y1),
+        f(x1 - r),
+        f(y1)
+    ));
+    p(format!(
+        "{} {} l {} {} {} {} {} {} c ",
+        f(x + r),
+        f(y1),
+        f(x + r - k),
+        f(y1),
+        f(x),
+        f(y1 - r + k),
+        f(x),
+        f(y1 - r)
+    ));
+    p(format!(
+        "{} {} l {} {} {} {} {} {} c h ",
+        f(x),
+        f(y + r),
+        f(x),
+        f(y + r - k),
+        f(x + r - k),
+        f(y),
+        f(x + r),
+        f(y)
+    ));
 }
 
 /// Map a character to its WinAnsiEncoding byte (Latin-1 subset), `?` otherwise.
@@ -264,9 +810,10 @@ mod tests {
     fn sample() -> AppearanceText {
         AppearanceText {
             signer_cn: "Alice Example".into(),
-            date_iso: "2026-11-29T10:15:30Z".into(),
+            date_iso: "2026-11-29T10:15:30.123Z".into(),
             reason: Some("Approved".into()),
             location: Some("Berlin".into()),
+            ..Default::default()
         }
     }
 
@@ -274,23 +821,62 @@ mod tests {
     fn lines_have_required_labels() {
         let l = sample().lines();
         assert_eq!(l[0], "Digitally signed by Alice Example");
-        assert_eq!(l[1], "Date: 2026-11-29T10:15:30Z");
+        assert_eq!(l[1], "Date: 2026-11-29T10:15:30.123Z");
         assert_eq!(l[2], "Reason: Approved");
         assert_eq!(l[3], "Location: Berlin");
     }
 
     #[test]
-    fn text_fits_inside_box() {
-        let lines = sample().lines();
-        for (w, h) in [(200.0, 60.0), (120.0, 40.0), (400.0, 120.0), (60.0, 20.0)] {
-            let lay = layout(w, h, &lines);
-            for (i, (line, (x, y))) in lay.lines.iter().zip(&lay.baselines).enumerate() {
-                let tw = text_width(line, i == 0) * lay.font_size;
-                assert!(x + tw <= w + 0.01, "line {i} overflows width in {w}x{h}");
-                assert!(
-                    *y >= 0.0 && *y <= h,
-                    "line {i} baseline outside box in {w}x{h}"
-                );
+    fn optional_fields_appear_in_order() {
+        let mut t = sample();
+        t.name = Some("Alice E.".into());
+        t.email = Some("alice@example.com".into());
+        t.mobile = Some("+49 30 1234567".into());
+        let l = t.lines();
+        assert_eq!(l[1], "Name: Alice E.");
+        assert_eq!(l[2], "Email: alice@example.com");
+        assert_eq!(l[3], "Mobile: +49 30 1234567");
+        assert!(l[4].starts_with("Date: "));
+        // The name is not repeated when it equals the certificate name.
+        t.name = Some("Alice Example".into());
+        assert!(!t.lines().iter().any(|l| l.starts_with("Name:")));
+    }
+
+    #[test]
+    fn text_fits_inside_box_for_every_preset() {
+        let mut t = sample();
+        t.email = Some("someone.with.a.long.address@example.com".into());
+        for preset in AppearancePreset::ALL {
+            for (w, h) in [(200.0, 60.0), (120.0, 40.0), (400.0, 120.0), (60.0, 20.0)] {
+                let shapes = compose(w, h, &t, preset, Some(2.4));
+                for s in &shapes {
+                    match s {
+                        Shape::Text {
+                            x,
+                            y,
+                            size,
+                            bold,
+                            text,
+                            ..
+                        } => {
+                            let tw = text_width(text, *bold) * size;
+                            assert!(
+                                *x >= -0.01 && x + tw <= w + 0.01,
+                                "{preset:?} {w}x{h}: '{text}' overflows"
+                            );
+                            assert!(*y >= 0.0 && *y <= h, "{preset:?} {w}x{h}: baseline outside");
+                        }
+                        Shape::Image {
+                            x, y, w: iw, h: ih, ..
+                        } => {
+                            assert!(
+                                *x >= 0.0 && *y >= 0.0 && x + iw <= w + 0.01 && y + ih <= h + 0.01
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(uses_image(&shapes), preset.needs_logo(), "{preset:?}");
             }
         }
     }
@@ -301,5 +887,43 @@ mod tests {
         t.reason = Some("Final (v2)".into());
         let s = String::from_utf8_lossy(&content_stream(300.0, 80.0, &t)).into_owned();
         assert!(s.contains("Final \\(v2\\)"));
+    }
+
+    #[test]
+    fn watermark_uses_graphics_state() {
+        let shapes = compose(
+            300.0,
+            80.0,
+            &sample(),
+            AppearancePreset::LogoWatermark,
+            Some(2.0),
+        );
+        let s = String::from_utf8_lossy(&content_stream_for(&shapes)).into_owned();
+        assert!(s.contains("/GS16 gs"));
+        assert!(s.contains("/Im1 Do"));
+        assert_eq!(opacities(&shapes), vec![0.16]);
+    }
+
+    #[test]
+    fn white_background_becomes_transparent() {
+        // 2x1 image: one white pixel, one red pixel, no alpha channel.
+        let mut png = Vec::new();
+        let img = image::RgbImage::from_raw(2, 1, vec![255, 255, 255, 220, 20, 40]).unwrap();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let logo = LogoImage::from_bytes(&png).unwrap();
+        // The white pixel became transparent and was trimmed away.
+        assert_eq!((logo.width, logo.height), (1, 1));
+        assert_eq!(&logo.rgb[..], &[220, 20, 40]);
+        assert!(logo.alpha.is_none(), "the remaining pixel is opaque");
+    }
+
+    #[test]
+    fn rejects_non_images() {
+        assert!(matches!(
+            LogoImage::from_bytes(b"not an image"),
+            Err(SignerError::InvalidImage(_))
+        ));
     }
 }

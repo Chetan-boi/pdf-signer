@@ -38,7 +38,7 @@ pub mod pdfinfo;
 pub mod sign;
 pub mod verify;
 
-pub use appearance::AppearanceText;
+pub use appearance::{AppearancePreset, AppearanceText, LogoImage};
 pub use error::{Result, SignerError};
 pub use identity::SigningIdentity;
 pub use keygen::{generate_self_signed_p12, KeyAlgorithm, KeygenOptions};

@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod branding;
 mod document;
 mod pdfium_loader;
 mod theme;

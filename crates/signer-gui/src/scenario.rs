@@ -8,7 +8,8 @@
 //! * `SCN_OUT`       PNG to write (required to enable the scenario)
 //! * `SCN_PDF`       PDF to open
 //! * `SCN_P12`, `SCN_PASSWORD`  certificate to load and unlock
-//! * `SCN_REASON`, `SCN_LOCATION`
+//! * `SCN_REASON`, `SCN_LOCATION`, `SCN_NAME`, `SCN_EMAIL`, `SCN_MOBILE`
+//! * `SCN_PRESET`    appearance preset id; `SCN_LOGO` logo image path or `none`
 //! * `SCN_PLACE`     `page,x,y,w,h` (1-based page, PDF points)
 //! * `SCN_SIGN_TO`   sign with the placement and save to this path, then reload
 //! * `SCN_SELECT`    1-based signature to select
@@ -54,6 +55,25 @@ fn setup(app: &mut SignerApp) {
         app.p12_path = Some(p12.into());
         app.password = var("SCN_PASSWORD").unwrap_or_default();
         app.unlock(true);
+    }
+    for (key, field) in [
+        ("SCN_NAME", &mut app.name),
+        ("SCN_EMAIL", &mut app.email),
+        ("SCN_MOBILE", &mut app.mobile),
+    ] {
+        if let Some(v) = var(key) {
+            *field = v;
+        }
+    }
+    if let Some(p) = var("SCN_PRESET") {
+        app.preset = p.parse().unwrap_or_default();
+    }
+    match var("SCN_LOGO") {
+        Some(l) if l == "none" => app.logo = None,
+        Some(l) => {
+            app.set_logo(l.into(), true);
+        }
+        None => {}
     }
     if let Some(r) = var("SCN_REASON") {
         app.reason = r;
@@ -114,6 +134,12 @@ pub fn drive(app: &mut SignerApp, ctx: &egui::Context) {
     }
     if frame == 3 {
         setup(app);
+    }
+    if let (Some(y), 8) = (
+        var("SCN_SIDEBAR_SCROLL").and_then(|v| v.parse::<f32>().ok()),
+        frame,
+    ) {
+        app.sidebar_scroll = Some(y);
     }
     if let (Some(page), 6) = (var("SCN_PAGE").and_then(|v| v.parse::<usize>().ok()), frame) {
         app.scroll_to = Some(app.page_offset(page - 1));

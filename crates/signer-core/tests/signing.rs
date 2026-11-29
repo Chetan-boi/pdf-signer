@@ -265,3 +265,107 @@ fn append_unsigned_update(
     .unwrap();
     out
 }
+
+fn test_logo() -> LogoImage {
+    // 40x20 red rectangle with a transparent border.
+    let (w, h) = (40u32, 20u32);
+    let mut rgb = Vec::new();
+    let mut alpha = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            rgb.extend_from_slice(&[220, 30, 40]);
+            alpha.push(if x < 2 || y < 2 || x >= w - 2 || y >= h - 2 {
+                0
+            } else {
+                255
+            });
+        }
+    }
+    LogoImage {
+        width: w,
+        height: h,
+        rgb,
+        alpha: Some(alpha),
+    }
+}
+
+#[test]
+fn every_preset_signs_and_verifies() {
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::EcdsaP256, "pw");
+    let mut current = pdf.clone();
+    for (i, preset) in AppearancePreset::ALL.into_iter().enumerate() {
+        let req = SignRequest {
+            page: 0,
+            rect: Some(SignatureRect {
+                x: 40.0,
+                y: 40.0 + 80.0 * i as f64,
+                width: 260.0,
+                height: 70.0,
+            }),
+            reason: Some("Approved".into()),
+            name: Some("Alice E.".into()),
+            email: Some("alice@example.com".into()),
+            mobile: Some("+49 30 1234567".into()),
+            preset,
+            logo: preset.needs_logo().then(test_logo),
+            ..Default::default()
+        };
+        let out = sign_pdf(&current, &alice, &req).unwrap();
+        let tail = String::from_utf8_lossy(&out.pdf[current.len()..]).into_owned();
+        assert_eq!(
+            tail.contains("/Subtype /Image"),
+            preset.needs_logo(),
+            "{preset:?}"
+        );
+        if preset == AppearancePreset::LogoWatermark {
+            assert!(tail.contains("/SMask") && tail.contains("/ExtGState"));
+        }
+        assert!(tail.contains("/ContactInfo (alice@example.com, +49 30 1234567)"));
+        current = out.pdf;
+    }
+    let report = verify_pdf(&current).unwrap();
+    assert_eq!(report.signatures.len(), AppearancePreset::ALL.len());
+    assert!(
+        report.all_valid(),
+        "{:?}",
+        report
+            .signatures
+            .iter()
+            .map(|s| &s.notes)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn logo_preset_without_logo_is_rejected() {
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice", KeyAlgorithm::EcdsaP256, "pw");
+    let req = SignRequest {
+        preset: AppearancePreset::LogoSide,
+        ..visible(0, "x")
+    };
+    assert!(matches!(
+        sign_pdf(&pdf, &alice, &req).unwrap_err(),
+        SignerError::Signing(_)
+    ));
+}
+
+#[test]
+fn appearance_date_has_milliseconds() {
+    use chrono::TimeZone;
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice", KeyAlgorithm::EcdsaP256, "pw");
+    let t = chrono::Utc.timestamp_millis_opt(1_795_000_000_123).unwrap();
+    let req = SignRequest {
+        signing_time: Some(t),
+        ..visible(0, "x")
+    };
+    let out = sign_pdf(&pdf, &alice, &req).unwrap();
+    let doc = lopdf::Document::load_mem(&out.pdf).unwrap();
+    let found = doc.objects.values().any(|o| match o {
+        lopdf::Object::Stream(s) => String::from_utf8_lossy(&s.content).contains(".123Z"),
+        _ => false,
+    });
+    assert!(found, "appearance stream shows the milliseconds");
+}

@@ -67,6 +67,17 @@ Copy-Item $dll $out
 Copy-Item "LICENSE" (Join-Path $out "LICENSE.txt")
 New-Item -ItemType Directory -Force -Path (Join-Path $out "licenses") | Out-Null
 Copy-Item -Recurse (Join-Path $libDir "licenses") (Join-Path $out "licenses\pdfium")
+# Organisation logos from branding\ (gitignored) make an internal build with
+# the logos preinstalled; public builds have none.
+$logos = @(Get-ChildItem -Path "branding" -File -ErrorAction SilentlyContinue |
+    Where-Object { @(".png", ".jpg", ".jpeg", ".tif", ".tiff") -contains $_.Extension.ToLowerInvariant() })
+if ($logos.Count -gt 0) {
+    $brandOut = Join-Path $out "branding"
+    New-Item -ItemType Directory -Force -Path $brandOut | Out-Null
+    $logos | ForEach-Object { Copy-Item $_.FullName $brandOut }
+    Write-Host "==> Bundled $($logos.Count) logo(s) from branding\"
+}
+
 @"
 PDF Signer $version
 

@@ -30,6 +30,7 @@ never rewrites earlier content and never breaks the signatures that are already 
 - [Screenshots](#screenshots)
 - [Download](#download)
 - [Using the desktop app](#using-the-desktop-app)
+- [Signature styles and logos](#signature-styles-and-logos)
 - [Command-line tool](#command-line-tool)
 - [How signing works](#how-signing-works)
 - [Verification](#verification)
@@ -53,7 +54,11 @@ never rewrites earlier content and never breaks the signatures that are already 
 - **Strictly incremental.** New objects and a new cross-reference section are appended after the last
   `%%EOF`. Classic xref tables and cross-reference streams are both supported, and the original style is kept.
 - **Vector signature appearance** at any position, showing `Digitally signed by <CN>`, an ISO-8601 UTC
-  date, the reason and the location. Text is sized to fit the box exactly and stays upright on rotated pages.
+  timestamp with milliseconds, and optional name, e-mail, mobile, reason and location fields. Text is sized
+  to fit the box exactly and stays upright on rotated pages.
+- **Five appearance styles**: Classic, Minimal, Stamp, Logo watermark and Logo side. The styles contain no
+  personal data; the logo styles use any PNG, JPEG or TIFF logo, with white backgrounds made transparent
+  automatically. Organisation logos can be provided through a local `branding` folder.
 - **Verification** of every signature: ByteRange digest, CMS signature, ESS signing certificate, and a
   comparison of each signed revision with the final file to detect content changed after signing.
 - **Desktop application** (egui + PDFium): HiDPI page rendering, drag-to-place signature boxes with a live
@@ -69,6 +74,11 @@ never rewrites earlier content and never breaks the signatures that are already 
 and the sidebar reports the exact position in PDF points.
 
 <img src="docs/screenshots/place-signature.png" alt="Placing a signature box on page 2" width="900">
+
+**Choosing a style.** Five appearance styles, with a live preview on the page. The logo styles use an
+organisation logo; here the fictional Northwind logo from `samples/`.
+
+<img src="docs/screenshots/appearance-presets.png" alt="Appearance styles and logo selection" width="900">
 
 **Tampering is detected.** Here the fee on page 1 was changed after both parties signed. The signed bytes are
 still intact, but the content no longer matches what was signed, so both signatures are reported as
@@ -111,11 +121,13 @@ The packages are not signed with an Apple Developer ID or a Windows code-signing
 2. **Choose a certificate.** Click *Load .p12 / .pfx...* and enter its password, or click
    *Generate Test Cert...* to create a self-signed certificate. The generated file is saved and loaded
    automatically.
-3. **Enter a reason and location** (both optional; they appear in the signature box and in the signature
-   dictionary).
-4. **Place the signature.** Drag a rectangle on any page. A single click drops a default-sized box. Tick
+3. **Fill in the details** you want in the box: name, e-mail, mobile, reason and location. All are optional;
+   empty fields are left out. The app remembers them (never the password) for next time.
+4. **Choose a style** under *Appearance*. For the logo styles, pick a logo from the list or click
+   *Choose image...*.
+5. **Place the signature.** Drag a rectangle on any page. A single click drops a default-sized box. Tick
    *Invisible signature* to sign without a box.
-5. **Click *Sign & Save PDF*** and choose where to save. The signed file is written next to the original by
+6. **Click *Sign & Save PDF*** and choose where to save. The signed file is written next to the original by
    default and reopened at once, so the new signature appears in the panel with its verification result.
 
 The sidebar states what the next signature will be: the first signature certifies the document, later ones
@@ -128,7 +140,9 @@ Keyboard shortcuts: Ctrl/Cmd+O open, Ctrl/Cmd + and Ctrl/Cmd - zoom, Ctrl/Cmd+0 
 
 ```text
 pdf-signer keygen  --cn <NAME> [--org ..] [--country ..] [--email ..] [--algorithm rsa2048|rsa3072|ecdsa-p256] -o <FILE.p12>
-pdf-signer sign    <IN.pdf> -o <OUT.pdf> --p12 <FILE.p12> [--page N] [--rect X,Y,W,H | --invisible] [--reason ..] [--location ..]
+pdf-signer sign    <IN.pdf> -o <OUT.pdf> --p12 <FILE.p12> [--page N] [--rect X,Y,W,H | --invisible]
+                   [--style classic|minimal|stamp|logo-watermark|logo-side] [--logo IMAGE]
+                   [--name ..] [--email ..] [--mobile ..] [--reason ..] [--location ..]
 pdf-signer verify  <FILE.pdf> [--trust CERT.pem]... [--json]
 ```
 
@@ -140,10 +154,12 @@ variable, or typed at the prompt. Coordinates are PDF points with the origin at 
 pdf-signer keygen --cn "Anna Weber" --org "Northwind Analytics GmbH" --country DE -o anna.p12
 pdf-signer keygen --cn "James Carter" --algorithm ecdsa-p256 -o james.p12
 
-# Anna certifies the document, James counter-signs on page 2
-pdf-signer sign agreement.pdf -o signed.pdf --p12 anna.p12 --page 2 --rect 64,560,210,66 \
+# Anna certifies the document with her company logo, James counter-signs on page 2
+pdf-signer sign agreement.pdf -o signed.pdf --p12 anna.p12 --page 2 --rect 64,540,250,86 \
+    --style logo-side --logo northwind-logo.png --email anna.weber@example.com \
     --reason "Approved on behalf of Northwind" --location "Berlin, Germany"
-pdf-signer sign signed.pdf -o countersigned.pdf --p12 james.p12 --page 2 --rect 314,560,210,66 \
+pdf-signer sign signed.pdf -o countersigned.pdf --p12 james.p12 --page 2 --rect 322,540,210,86 \
+    --style stamp --email james.carter@example.com \
     --reason "Accepted by Contoso" --location "London, United Kingdom"
 
 pdf-signer verify countersigned.pdf
@@ -155,10 +171,10 @@ Certified document, DocMDP P=2 (form filling and signing allowed)
 
 [1] VALID  Signature1
     Signer:   Anna Weber
-    Time:     2026-11-29T06:23:26Z
+    Time:     2026-11-29T07:43:08Z
     Reason:   Approved on behalf of Northwind
     Location: Berlin, Germany
-    Widget:   page 2 at [64.0 560.0 274.0 626.0]
+    Widget:   page 2 at [64.0 540.0 314.0 626.0]
     - Signed content is intact; later revisions only add signatures or form data.
     - Certification signature (DocMDP P=2: form filling and signing allowed).
     - Self-signed certificate: the signer's identity has not been verified by a certificate authority.
@@ -171,6 +187,31 @@ Certified document, DocMDP P=2 (form filling and signing allowed)
 `verify` exits with status 0 when every signature is valid, 1 when any signature is invalid or tampered,
 and 2 on errors. Use `--json` for machine-readable output and `--trust` to mark certificates as trusted
 anchors.
+
+## Signature styles and logos
+
+| Style | Description |
+| --- | --- |
+| Classic | Light panel with an accent bar on the left. |
+| Minimal | White panel with a hairline border. |
+| Stamp | Centred text inside a rounded double border. |
+| Logo watermark | The logo, faded to 16 % opacity, behind the text. |
+| Logo side | The logo in a column on the left, a divider, and the text on the right. |
+
+Every style shows the same information: `Digitally signed by <CN>`, then any of *Name* (when it differs
+from the certificate name), *Email*, *Mobile*, the *Date* with milliseconds (for example
+`2026-11-29T07:43:08.480Z`), *Reason* and *Location*. E-mail and mobile number are also written to the
+signature's `/ContactInfo` entry. The styles themselves carry no personal information.
+
+**Logos.** Logos are embedded as image XObjects with a soft mask, so transparency is preserved. When an
+image has no alpha channel, near-white pixels are made transparent, colours along anti-aliased edges are
+restored, and empty borders are trimmed. Images larger than 900 pixels are downscaled.
+
+**The `branding` folder.** Logos placed in a `branding` folder appear in the app's *Logo* list, named after
+the file (`Acme-Corp.png` becomes "Acme Corp"). The app looks next to the executable, in the macOS bundle's
+`Contents/Resources/branding`, and in the working directory. The repository's `branding/` folder is ignored
+by git, and the packaging scripts copy its images into the package. This gives an internal build with
+company logos preinstalled, while the public source and release builds contain none.
 
 ## How signing works
 
@@ -197,7 +238,8 @@ xref / xref stream, trailer /Prev -> previous section, %%EOF
 - **Approval signatures** append new revisions of the AcroForm and the page's annotation list. The
   certification signature dictionary is not touched, and the original objects remain byte-for-byte in place.
 - **Appearance.** The widget's normal appearance is a Form XObject drawn with vector operators and the
-  standard Helvetica fonts: a light background, an accent bar, a border, and the four text lines.
+  standard Helvetica fonts, plus an image XObject with a soft mask for the logo styles. The desktop app's
+  preview is painted from the same list of shapes, so it matches the signed output.
 
 ## Verification
 
@@ -286,6 +328,9 @@ cargo run -p signer-core --example tamper_demo -- signed.pdf tampered.pdf "EUR 1
 | `./package.sh` | macOS | `dist/PDF Signer.app` with `libpdfium.dylib` in `Contents/Frameworks`, ad-hoc signed, plus zip archives. `--universal` builds a single arm64 + x86_64 bundle. |
 | `.\package.ps1` | Windows | `dist\PDF-Signer-<version>-windows-x64\` containing `PDF Signer.exe`, `pdf-signer.exe` and `pdfium.dll` side by side, plus a zip. |
 
+Both scripts also copy any logos from `branding/` into the package (see
+[Signature styles and logos](#signature-styles-and-logos)).
+
 Both scripts download the pinned PDFium build (`chromium/8125`, matching `pdfium-render`'s API) if it is not
 already in `libs/`. Publishing a GitHub release runs the same scripts in
 [`.github/workflows/release.yml`](.github/workflows/release.yml) and attaches the archives.
@@ -295,7 +340,9 @@ already in `libs/`. Publishing a GitHub release runs the same scripts in
 `signer-core` has no GUI dependencies and can be used on its own:
 
 ```rust
-use signer_core::{sign_pdf, verify_pdf, SignRequest, SignatureRect, SigningIdentity};
+use signer_core::{
+    sign_pdf, verify_pdf, AppearancePreset, LogoImage, SignRequest, SignatureRect, SigningIdentity,
+};
 
 let identity = SigningIdentity::from_p12_file("anna.p12", "password")?;
 let pdf = std::fs::read("agreement.pdf")?;
@@ -305,6 +352,9 @@ let signed = sign_pdf(&pdf, &identity, &SignRequest {
     rect: Some(SignatureRect { x: 64.0, y: 560.0, width: 210.0, height: 66.0 }),
     reason: Some("Approved".into()),
     location: Some("Berlin".into()),
+    email: Some("anna.weber@example.com".into()),
+    preset: AppearancePreset::LogoSide,
+    logo: Some(LogoImage::from_file("logo.png")?),
     ..Default::default()
 })?;
 assert!(signed.certified);
@@ -330,13 +380,15 @@ crates/
 scripts/fetch-pdfium.sh  PDFium download helper
 package.sh, package.ps1  macOS and Windows packaging
 assets/                  application icon
-samples/agreement.pdf    sample document
+branding/                local organisation logos (ignored by git)
+samples/                 sample agreement and the fictional Northwind demo logo
 ```
 
 The integration tests cover the three core guarantees (a certification signature with DocMDP `P = 2`
 verifies; a counter-signature with a second certificate verifies for both signers; flipping one byte of the
 original content stream fails both signatures) plus cross-reference streams, invisible signatures, content
-changed in an unsigned revision, wrong passwords and invalid placements.
+changed in an unsigned revision, every appearance style with and without logos, millisecond timestamps,
+wrong passwords and invalid placements.
 
 ## Limitations
 

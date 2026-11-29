@@ -12,7 +12,9 @@ use signer_core::{
     appearance, sign_pdf, CertifyMode, KeyAlgorithm, KeygenOptions, SignRequest, SignatureInfo,
     SignatureRect, SignatureStatus, SignerError, SigningIdentity,
 };
+use signer_core::{AppearancePreset, LogoImage};
 
+use crate::branding::{self, BrandLogo};
 use crate::document::{guarded, Document};
 use crate::pdfium_loader;
 use crate::theme;
@@ -45,6 +47,28 @@ struct Drag {
     page: usize,
     start: (f64, f64),
     current: (f64, f64),
+}
+
+/// The logo chosen for the logo presets.
+struct LoadedLogo {
+    label: String,
+    path: PathBuf,
+    image: LogoImage,
+    texture: Option<egui::TextureHandle>,
+}
+
+/// Preferences remembered between launches (never the certificate password).
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct Settings {
+    name: String,
+    email: String,
+    mobile: String,
+    reason: String,
+    location: String,
+    preset: String,
+    logo_path: Option<PathBuf>,
+    p12_path: Option<PathBuf>,
 }
 
 struct ErrorPopup {
@@ -99,13 +123,20 @@ pub struct SignerApp {
     identity: Option<SigningIdentity>,
     reason: String,
     location: String,
-    contact: String,
+    name: String,
+    email: String,
+    mobile: String,
+    preset: AppearancePreset,
+    branding: Vec<BrandLogo>,
+    logo: Option<LoadedLogo>,
     invisible: bool,
     placement: Option<Placement>,
     drag: Option<Drag>,
     placing_hint: bool,
 
     selected_sig: Option<usize>,
+    /// One-shot scroll offset for the sidebar (used by scripted scenarios).
+    sidebar_scroll: Option<f32>,
     keygen: Option<KeygenForm>,
     error: Option<ErrorPopup>,
     status: String,
@@ -139,19 +170,146 @@ impl SignerApp {
             identity: None,
             reason: String::new(),
             location: String::new(),
-            contact: String::new(),
+            name: String::new(),
+            email: String::new(),
+            mobile: String::new(),
+            preset: AppearancePreset::Classic,
+            branding: branding::discover(),
+            logo: None,
             invisible: false,
             placement: None,
             drag: None,
             placing_hint: false,
             selected_sig: None,
+            sidebar_scroll: None,
             keygen: None,
             status: "Open a PDF to begin.".into(),
         };
+        #[cfg(feature = "screenshots")]
+        let restore = app.scenario.is_none();
+        #[cfg(not(feature = "screenshots"))]
+        let restore = true;
+        let settings: Option<Settings> = if restore {
+            cc.storage
+                .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+        } else {
+            None
+        };
+        app.apply_settings(settings.unwrap_or_default());
         if let Some(p) = initial {
             app.open_path(p);
         }
         app
+    }
+
+    fn apply_settings(&mut self, s: Settings) {
+        self.name = s.name;
+        self.email = s.email;
+        self.mobile = s.mobile;
+        self.reason = s.reason;
+        self.location = s.location;
+        self.preset = s.preset.parse().unwrap_or_default();
+        // The last logo if it still exists, otherwise the first branding logo.
+        let logo = s
+            .logo_path
+            .filter(|p| p.is_file())
+            .or_else(|| self.branding.first().map(|b| b.path.clone()));
+        if let Some(p) = logo {
+            self.set_logo(p, false);
+        }
+        if let Some(p) = s.p12_path.filter(|p| p.is_file()) {
+            if let Ok(bytes) = std::fs::read(&p) {
+                self.p12_path = Some(p);
+                self.p12_bytes = Some(bytes);
+            }
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            name: self.name.clone(),
+            email: self.email.clone(),
+            mobile: self.mobile.clone(),
+            reason: self.reason.clone(),
+            location: self.location.clone(),
+            preset: self.preset.id().into(),
+            logo_path: self.logo.as_ref().map(|l| l.path.clone()),
+            p12_path: self.p12_path.clone(),
+        }
+    }
+
+    /// Load a logo image. Errors are shown in a dialog when `report` is set.
+    pub(crate) fn set_logo(&mut self, path: PathBuf, report: bool) -> bool {
+        match guarded(|| LogoImage::from_file(&path)) {
+            Ok(Ok(image)) => {
+                let label = self
+                    .branding
+                    .iter()
+                    .find(|b| b.path == path)
+                    .map(|b| b.name.clone())
+                    .unwrap_or_else(|| branding::display_name(&path));
+                self.logo = Some(LoadedLogo {
+                    label,
+                    path,
+                    image,
+                    texture: None,
+                });
+                true
+            }
+            Ok(Err(e)) => {
+                if report {
+                    self.show_error("Cannot use this image", e.to_string());
+                }
+                false
+            }
+            Err(p) => {
+                if report {
+                    self.show_error("Cannot use this image", p);
+                }
+                false
+            }
+        }
+    }
+
+    fn choose_logo_dialog(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Choose a logo")
+            .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"])
+            .pick_file();
+        if let Some(p) = picked {
+            if self.set_logo(p, true) && !self.preset.needs_logo() {
+                self.preset = AppearancePreset::LogoSide;
+            }
+        }
+    }
+
+    /// Texture of the current logo for on-screen previews (created on first use).
+    fn logo_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+        let logo = self.logo.as_mut()?;
+        if logo.texture.is_none() {
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [logo.image.width as usize, logo.image.height as usize],
+                &logo.image.rgba(),
+            );
+            logo.texture = Some(ctx.load_texture("logo", img, egui::TextureOptions::LINEAR));
+        }
+        logo.texture.as_ref().map(|t| t.id())
+    }
+
+    fn appearance_text(&self, date_iso: String) -> appearance::AppearanceText {
+        appearance::AppearanceText {
+            signer_cn: self
+                .identity
+                .as_ref()
+                .map(|i| i.common_name.clone())
+                .unwrap_or_else(|| "Your Name".into()),
+            date_iso,
+            name: Some(self.name.clone()),
+            email: Some(self.email.clone()),
+            mobile: Some(self.mobile.clone()),
+            reason: Some(self.reason.clone()),
+            location: Some(self.location.clone()),
+        }
     }
 
     // ---------------------------------------------------------------- actions
@@ -358,11 +516,25 @@ impl SignerApp {
             rect,
             reason: Some(self.reason.clone()),
             location: Some(self.location.clone()),
-            contact_info: Some(self.contact.clone()),
+            contact_info: None,
+            name: Some(self.name.clone()),
+            email: Some(self.email.clone()),
+            mobile: Some(self.mobile.clone()),
+            preset: self.preset,
+            logo: self.logo.as_ref().map(|l| l.image.clone()),
             certify: CertifyMode::Auto,
             field_name: None,
             signing_time: None,
         };
+        if rect.is_some() && self.preset.needs_logo() && self.logo.is_none() {
+            return self.show_error(
+                "Choose a logo",
+                format!(
+                    "The \"{}\" style shows a logo. Choose an image under Appearance, or pick another style.",
+                    self.preset.label()
+                ),
+            );
+        }
         let identity = self.identity.as_ref().expect("unlocked above");
         let bytes = &doc.bytes;
         let outcome = match guarded(|| sign_pdf(bytes, identity, &req)) {
@@ -586,15 +758,17 @@ impl SignerApp {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                self.signatures_section(ui);
-                ui.add_space(14.0);
-                self.sign_section(ui);
-                ui.add_space(10.0);
-            });
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if let Some(y) = self.sidebar_scroll.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        area.show(ui, |ui| {
+            ui.add_space(6.0);
+            self.signatures_section(ui);
+            ui.add_space(14.0);
+            self.sign_section(ui);
+            ui.add_space(10.0);
+        });
     }
 
     fn signatures_section(&mut self, ui: &mut Ui) {
@@ -760,14 +934,18 @@ impl SignerApp {
         }
 
         ui.add_space(8.0);
+        ui.label(
+            RichText::new("Shown in the signature box. Leave a field empty to omit it.")
+                .color(theme::MUTED)
+                .small(),
+        );
+        ui.add_space(2.0);
         for (label, value, hint) in [
+            ("Name", &mut self.name, "defaults to the certificate name"),
+            ("Email", &mut self.email, "e.g. jane.doe@example.com"),
+            ("Mobile", &mut self.mobile, "e.g. +49 30 1234 5678"),
             ("Reason", &mut self.reason, "e.g. I approve this document"),
             ("Location", &mut self.location, "e.g. Berlin, Germany"),
-            (
-                "Contact (optional)",
-                &mut self.contact,
-                "e.g. e-mail or phone",
-            ),
         ] {
             ui.label(RichText::new(label).color(theme::MUTED).small());
             ui.add(
@@ -777,6 +955,9 @@ impl SignerApp {
             );
             ui.add_space(2.0);
         }
+
+        ui.add_space(8.0);
+        self.appearance_picker(ui);
 
         ui.add_space(8.0);
         ui.label(RichText::new("Placement").color(theme::MUTED).small());
@@ -870,6 +1051,143 @@ impl SignerApp {
         }
     }
 
+    fn appearance_picker(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Appearance").color(theme::MUTED).small());
+        let ctx = ui.ctx().clone();
+        let logo_tex = self.logo_texture(&ctx);
+        let logo_aspect = self.logo.as_ref().map(|l| l.image.aspect());
+        let sample = appearance::AppearanceText {
+            signer_cn: "Your Name".into(),
+            date_iso: "2026-01-01T12:00:00.000Z".into(),
+            reason: Some("Approved".into()),
+            ..Default::default()
+        };
+        let cols = 3;
+        let gap = 6.0;
+        let tile_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+        let tile_h = (tile_w * 0.62).round();
+        let mut clicked = None;
+        for row in AppearancePreset::ALL.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &preset in row {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(vec2(tile_w, tile_h + 16.0), Sense::click());
+                    let selected = self.preset == preset;
+                    let tile = Rect::from_min_size(rect.min, vec2(tile_w, tile_h));
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(
+                        tile,
+                        CornerRadius::same(5),
+                        theme::CANVAS.gamma_multiply(0.6),
+                    );
+                    // Draw a 150 x 60 pt box scaled into the tile.
+                    let (bw, bh) = (150.0f64, 60.0f64);
+                    let scale = ((tile_w - 10.0) / bw as f32).min((tile_h - 10.0) / bh as f32);
+                    let inner = Rect::from_center_size(
+                        tile.center(),
+                        vec2(bw as f32 * scale, bh as f32 * scale),
+                    );
+                    let aspect = if preset.needs_logo() {
+                        logo_aspect.or(Some(2.4))
+                    } else {
+                        None
+                    };
+                    let shapes = appearance::compose(bw, bh, &sample, preset, aspect);
+                    paint_shapes(&painter, inner, bh, scale, &shapes, logo_tex);
+                    let stroke = if selected {
+                        Stroke::new(2.0, theme::ACCENT)
+                    } else if resp.hovered() {
+                        Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.5))
+                    } else {
+                        Stroke::new(1.0, theme::BORDER)
+                    };
+                    painter.rect_stroke(tile, CornerRadius::same(5), stroke, StrokeKind::Inside);
+                    painter.text(
+                        Pos2::new(tile.center().x, tile.max.y + 9.0),
+                        Align2::CENTER_CENTER,
+                        preset.label(),
+                        FontId::proportional(11.0),
+                        if selected {
+                            theme::ACCENT
+                        } else {
+                            theme::MUTED
+                        },
+                    );
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        clicked = Some(preset);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        if let Some(p) = clicked {
+            self.preset = p;
+        }
+
+        // Logo selection
+        let mut choose = false;
+        let mut pick: Option<PathBuf> = None;
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Logo").small());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Choose image...").clicked() {
+                    choose = true;
+                }
+                let current = self
+                    .logo
+                    .as_ref()
+                    .map(|l| l.label.clone())
+                    .unwrap_or_else(|| "None".into());
+                egui::ComboBox::from_id_salt("logo-choice")
+                    .selected_text(current)
+                    .width((ui.available_width() - 4.0).max(60.0))
+                    .show_ui(ui, |ui| {
+                        for b in &self.branding {
+                            let sel = self.logo.as_ref().is_some_and(|l| l.path == b.path);
+                            if ui.selectable_label(sel, &b.name).clicked() {
+                                pick = Some(b.path.clone());
+                            }
+                        }
+                        if let Some(l) = self
+                            .logo
+                            .as_ref()
+                            .filter(|l| !self.branding.iter().any(|b| b.path == l.path))
+                        {
+                            let _ = ui.selectable_label(true, &l.label);
+                        }
+                        if self.branding.is_empty() && self.logo.is_none() {
+                            ui.label(
+                                RichText::new("No logos in the branding folder")
+                                    .color(theme::MUTED)
+                                    .small(),
+                            );
+                        }
+                        if ui.selectable_label(self.logo.is_none(), "None").clicked() {
+                            clear = true;
+                        }
+                    });
+            });
+        });
+        if clear {
+            self.logo = None;
+        }
+        if let Some(p) = pick {
+            self.set_logo(p, true);
+        }
+        if choose {
+            self.choose_logo_dialog();
+        }
+        if self.preset.needs_logo() && self.logo.is_none() {
+            ui.label(
+                RichText::new("This style needs a logo: choose an image.")
+                    .color(theme::WARN)
+                    .small(),
+            );
+        }
+    }
+
     /// Vertical offset of a page's top edge in the scrolled content.
     fn page_offset(&self, page: usize) -> f32 {
         let Some(doc) = &self.doc else { return 0.0 };
@@ -912,6 +1230,11 @@ impl SignerApp {
             });
             return;
         }
+        // Appearance inputs for the live preview, gathered before borrowing the document.
+        let preview_text = self.appearance_text(chrono_now_iso());
+        let preset = self.preset;
+        let logo_tex = self.logo_texture(&ui.ctx().clone());
+        let logo_aspect = self.logo.as_ref().map(|l| l.image.aspect());
         let Some(doc) = &mut self.doc else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.3);
@@ -969,9 +1292,6 @@ impl SignerApp {
             area = area.vertical_scroll_offset(y);
         }
 
-        let identity_cn = self.identity.as_ref().map(|i| i.common_name.clone());
-        let reason = self.reason.clone();
-        let location = self.location.clone();
         let mut new_placement: Option<Placement> = None;
         let mut drag = self.drag;
         let placement = if self.invisible { None } else { self.placement };
@@ -1169,13 +1489,32 @@ impl SignerApp {
                 };
                 if let Some((u, v, w, h, live)) = preview {
                     let prect = Rect::from_min_max(to_screen(u, v), to_screen(u + w, v + h));
-                    let text = appearance::AppearanceText {
-                        signer_cn: identity_cn.clone().unwrap_or_else(|| "Your Name".into()),
-                        date_iso: chrono_now_iso(),
-                        reason: Some(reason.clone()),
-                        location: Some(location.clone()),
+                    let aspect = if preset.needs_logo() {
+                        logo_aspect
+                    } else {
+                        None
                     };
-                    paint_appearance_preview(&painter, prect, w, h, zoom, &text, live);
+                    let shapes = appearance::compose(w, h, &preview_text, preset, aspect);
+                    paint_shapes(&painter, prect, h, zoom, &shapes, logo_tex);
+                    if live {
+                        painter.rect_stroke(
+                            prect,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.5, theme::ACCENT),
+                            StrokeKind::Outside,
+                        );
+                    } else if w >= MIN_BOX.0
+                        && h >= MIN_BOX.1
+                        && preset.needs_logo()
+                        && logo_aspect.is_none()
+                    {
+                        painter.rect_stroke(
+                            prect,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.5, theme::WARN),
+                            StrokeKind::Outside,
+                        );
+                    }
                 }
             }
 
@@ -1359,6 +1698,24 @@ impl SignerApp {
 }
 
 impl eframe::App for SignerApp {
+    /// Scenario mode keeps painting even when the window is hidden or
+    /// occluded (for example on a locked screen), so captures always finish.
+    #[cfg(feature = "screenshots")]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.scenario.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        #[cfg(feature = "screenshots")]
+        if self.scenario.is_some() {
+            return;
+        }
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings());
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
@@ -1421,65 +1778,111 @@ impl eframe::App for SignerApp {
     }
 }
 
-/// Draw a preview matching the PDF appearance (same layout maths as the core).
-fn paint_appearance_preview(
+/// Paint appearance shapes (box coordinates, origin bottom-left, PDF points)
+/// into `rect` on screen, `scale` screen points per PDF point.
+fn paint_shapes(
     painter: &egui::Painter,
     rect: Rect,
-    w_pt: f64,
-    h_pt: f64,
-    zoom: f32,
-    text: &appearance::AppearanceText,
-    live: bool,
+    box_h: f64,
+    scale: f32,
+    shapes: &[appearance::Shape],
+    logo: Option<egui::TextureId>,
 ) {
-    let lines = text.lines();
-    let lay = appearance::layout(w_pt, h_pt, &lines);
-    painter.rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        Color32::from_rgb(246, 248, 253).gamma_multiply(if live { 0.85 } else { 0.96 }),
-    );
-    let accent = Rect::from_min_size(
-        rect.min,
-        vec2(lay.accent_width as f32 * zoom, rect.height()),
-    );
-    painter.rect_filled(accent, CornerRadius::ZERO, Color32::from_rgb(42, 74, 156));
-    painter.rect_stroke(
-        rect,
-        CornerRadius::ZERO,
-        Stroke::new(1.0, Color32::from_rgb(61, 90, 164)),
-        StrokeKind::Inside,
-    );
-    if w_pt >= MIN_BOX.0 && h_pt >= MIN_BOX.1 {
-        let painter = painter.with_clip_rect(rect);
-        for (i, (line, (x, y))) in lay.lines.iter().zip(&lay.baselines).enumerate() {
-            let size = (lay.font_size as f32 * zoom).max(1.0);
-            let baseline = rect.min + vec2(*x as f32 * zoom, (h_pt - *y) as f32 * zoom);
-            let color = if i == 0 {
-                Color32::from_rgb(26, 42, 87)
-            } else {
-                Color32::from_rgb(51, 56, 69)
-            };
-            let font = if i == 0 {
-                FontId::new(size, egui::FontFamily::Name("bold".into()))
-            } else {
-                FontId::proportional(size)
-            };
-            painter.text(
-                baseline + vec2(0.0, size * 0.22),
-                Align2::LEFT_BOTTOM,
-                line,
-                font,
+    use appearance::Shape;
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let pos = |x: f64, y: f64| rect.min + vec2(x as f32 * scale, (box_h - y) as f32 * scale);
+    let col = |c: [f64; 3]| {
+        Color32::from_rgb(
+            (c[0] * 255.0) as u8,
+            (c[1] * 255.0) as u8,
+            (c[2] * 255.0) as u8,
+        )
+    };
+    for shape in shapes {
+        match shape {
+            Shape::Rect {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                fill,
+                stroke,
+            } => {
+                let r = Rect::from_two_pos(pos(*x, *y), pos(x + w, y + h));
+                let cr =
+                    CornerRadius::same((radius * f64::from(scale)).round().clamp(0.0, 255.0) as u8);
+                if let Some(c) = fill {
+                    painter.rect_filled(r, cr, col(*c));
+                }
+                if let Some((c, lw)) = stroke {
+                    painter.rect_stroke(
+                        r,
+                        cr,
+                        Stroke::new((*lw as f32 * scale).max(0.5), col(*c)),
+                        StrokeKind::Middle,
+                    );
+                }
+            }
+            Shape::Line {
+                x1,
+                y1,
+                x2,
+                y2,
                 color,
-            );
+                width,
+            } => {
+                painter.line_segment(
+                    [pos(*x1, *y1), pos(*x2, *y2)],
+                    Stroke::new((*width as f32 * scale).max(0.5), col(*color)),
+                );
+            }
+            Shape::Image {
+                x,
+                y,
+                w,
+                h,
+                opacity,
+            } => {
+                if let Some(tex) = logo {
+                    let r = Rect::from_two_pos(pos(*x, *y), pos(x + w, y + h));
+                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                    painter.image(tex, r, uv, Color32::WHITE.gamma_multiply(*opacity as f32));
+                }
+            }
+            Shape::Text {
+                x,
+                y,
+                size,
+                bold,
+                color,
+                text,
+            } => {
+                let px = (*size as f32 * scale).max(1.0);
+                if px < 2.0 {
+                    // Too small to read: draw a hint of the line instead of noise.
+                    let w = appearance::text_width(text, *bold) as f32 * px;
+                    let p = pos(*x, *y);
+                    painter.line_segment(
+                        [p - vec2(0.0, px * 0.35), p + vec2(w, -px * 0.35)],
+                        Stroke::new(px * 0.6, col(*color).gamma_multiply(0.6)),
+                    );
+                    continue;
+                }
+                let font = if *bold {
+                    FontId::new(px, egui::FontFamily::Name("bold".into()))
+                } else {
+                    FontId::proportional(px)
+                };
+                painter.text(
+                    pos(*x, *y) + vec2(0.0, px * 0.22),
+                    Align2::LEFT_BOTTOM,
+                    text,
+                    font,
+                    col(*color),
+                );
+            }
         }
-    }
-    if live {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.5, theme::ACCENT),
-            StrokeKind::Outside,
-        );
     }
 }
 
@@ -1549,15 +1952,16 @@ fn signature_card(ui: &mut Ui, index: usize, s: &SignatureInfo, selected: bool) 
 
 fn chrono_now_iso() -> String {
     // Avoid a direct chrono dependency in the GUI: format via std.
-    let secs = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    let millis = now.subsec_millis();
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
     format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{millis:03}Z",
         rem / 3600,
         (rem % 3600) / 60,
         rem % 60
