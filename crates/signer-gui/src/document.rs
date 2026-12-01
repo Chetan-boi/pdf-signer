@@ -529,7 +529,7 @@ impl Document {
 
 /// Darken the page for night reading: invert lightness while keeping hues.
 fn night_filter(rgba: &mut [u8]) {
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let (r, g, b) = (f32::from(px[0]), f32::from(px[1]), f32::from(px[2]));
         let max = r.max(g).max(b);
         let min = r.min(g).min(b);
