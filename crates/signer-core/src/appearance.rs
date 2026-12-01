@@ -72,7 +72,7 @@ pub enum AppearancePreset {
     Minimal,
     /// Centered text inside a double border.
     Stamp,
-    /// The logo, faded, behind the text.
+    /// The logo, faded and centred, behind a centred text block.
     LogoWatermark,
     /// The logo in a column on the left, text on the right.
     LogoSide,
@@ -366,7 +366,7 @@ pub fn compose(
                     width - left - pad,
                     height - 2.0 * pad,
                     &details,
-                    false,
+                    Align::Left,
                     INK,
                     INK,
                 ));
@@ -386,7 +386,7 @@ pub fn compose(
                     width - 2.0 * pad,
                     height - 2.0 * pad - name_h - pad * 0.5,
                     &details,
-                    false,
+                    Align::Left,
                     INK,
                     INK,
                 ));
@@ -411,7 +411,7 @@ pub fn compose(
                 width - left - pad,
                 height - 2.0 * pad,
                 &lines,
-                false,
+                Align::Left,
                 TITLE,
                 BODY,
             ));
@@ -424,7 +424,7 @@ pub fn compose(
                 width - 2.0 * pad,
                 height - 2.0 * pad,
                 &lines,
-                false,
+                Align::Block,
                 [0.12, 0.13, 0.16],
                 [0.30, 0.32, 0.36],
             ));
@@ -450,7 +450,7 @@ pub fn compose(
                 width - 2.0 * p,
                 height - 2.0 * p,
                 &lines,
-                true,
+                Align::Lines,
                 ACCENT,
                 BODY,
             ));
@@ -458,13 +458,13 @@ pub fn compose(
         AppearancePreset::LogoWatermark => {
             s.push(frame(WHITE, MUTED_BORDER, 0.5, 0.0));
             if let Some(a) = logo_aspect {
-                let (iw, ih) = fit_aspect(width * 0.86, height * 0.80, a);
+                let (iw, ih) = fit_aspect(width * 0.70, height * 0.64, a);
                 s.push(Shape::Image {
                     x: (width - iw) / 2.0,
                     y: (height - ih) / 2.0,
                     w: iw,
                     h: ih,
-                    opacity: 0.16,
+                    opacity: 0.10,
                 });
             }
             s.extend(fit_text(
@@ -473,7 +473,7 @@ pub fn compose(
                 width - 2.0 * pad,
                 height - 2.0 * pad,
                 &lines,
-                false,
+                Align::Block,
                 TITLE,
                 BODY,
             ));
@@ -509,7 +509,7 @@ pub fn compose(
                 width - left - pad,
                 height - 2.0 * pad,
                 &lines,
-                false,
+                Align::Left,
                 TITLE,
                 BODY,
             ));
@@ -568,6 +568,21 @@ fn fit_name(x: f64, y: f64, w: f64, h: f64, name: &str, color: Rgb) -> Vec<Shape
         .collect()
 }
 
+/// Horizontal placement of a text block.
+#[derive(Clone, Copy, PartialEq)]
+enum Align {
+    /// Lines start at the left edge.
+    Left,
+    /// Every line is centred (stamp).
+    Lines,
+    /// The block is centred, lines stay left-aligned within it.
+    Block,
+}
+
+/// Largest font size used for the detail lines; big boxes get bigger text,
+/// but never shouting.
+const MAX_TEXT_SIZE: f64 = 20.0;
+
 /// Size `lines` to fill the area `(x, y, w, h)` and centre them vertically.
 #[allow(clippy::too_many_arguments)]
 fn fit_text(
@@ -576,7 +591,7 @@ fn fit_text(
     w: f64,
     h: f64,
     lines: &[String],
-    center: bool,
+    align: Align,
     title: Rgb,
     body: Rgb,
 ) -> Vec<Shape> {
@@ -595,19 +610,33 @@ fn fit_text(
             }
         })
         .fold(f64::INFINITY, f64::min);
-    let size = size_h.min(size_w).clamp(3.0, 14.0);
+    // Keep a little air above and below the block.
+    let size = (size_h * 0.92).min(size_w).clamp(3.0, MAX_TEXT_SIZE);
     let line_h = size * LEADING;
     let block_h = size * (CAP + DESC) + line_h * (n - 1.0);
     let first = y + (h - block_h) / 2.0 + block_h - size * CAP;
-    lines
+    let fitted: Vec<String> = lines
         .iter()
         .enumerate()
-        .map(|(i, l)| {
+        .map(|(i, l)| fit_line(l, i == 0, w / size))
+        .collect();
+    let block_w = fitted
+        .iter()
+        .enumerate()
+        .map(|(i, t)| text_width(t, i == 0) * size)
+        .fold(0.0, f64::max);
+    fitted
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
             let bold = i == 0;
-            let text = fit_line(l, bold, w / size);
             let tw = text_width(&text, bold) * size;
             Shape::Text {
-                x: if center { x + (w - tw) / 2.0 } else { x },
+                x: match align {
+                    Align::Left => x,
+                    Align::Lines => x + (w - tw) / 2.0,
+                    Align::Block => x + (w - block_w) / 2.0,
+                },
                 y: first - line_h * i as f64,
                 size,
                 bold,
@@ -1000,9 +1029,9 @@ mod tests {
             Some(2.0),
         );
         let s = String::from_utf8_lossy(&content_stream_for(&shapes)).into_owned();
-        assert!(s.contains("/GS16 gs"));
+        assert!(s.contains("/GS10 gs"));
         assert!(s.contains("/Im1 Do"));
-        assert_eq!(opacities(&shapes), vec![0.16]);
+        assert_eq!(opacities(&shapes), vec![0.10]);
     }
 
     #[test]

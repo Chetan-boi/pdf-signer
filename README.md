@@ -214,9 +214,9 @@ issued by a certificate authority. *Sign > Export Verification Report* saves a s
 | --- | --- |
 | Standard (default) | Acrobat's look: the name large on the left, the details on the right, no frame. Stacked in narrow fields. |
 | Classic | Light panel with an accent bar on the left. |
-| Minimal | White panel with a hairline border. |
+| Minimal | White panel with a hairline border and a centred text block. |
 | Stamp | Centred text inside a rounded double border. |
-| Logo watermark | The logo, faded to 16 % opacity, behind the text. |
+| Logo watermark | The logo, faded to 10 % opacity and centred, behind a centred text block. |
 | Logo side | The logo in a column on the left, a divider, and the text on the right. |
 
 Every style shows `Digitally signed by <CN>`, then any of *Name* (when it differs from the certificate

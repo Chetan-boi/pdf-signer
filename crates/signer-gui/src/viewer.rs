@@ -600,19 +600,13 @@ impl DocTab {
                         Sense::click(),
                     );
                     let emphasized = self.selected_sig == Some(i) || resp.hovered();
-                    if emphasized {
-                        painter.rect_filled(
-                            srect,
-                            CornerRadius::same(2),
-                            color.gamma_multiply(0.10),
-                        );
-                    }
+                    // Outline only: never tint the signature's own appearance.
                     painter.rect_stroke(
-                        srect.expand(2.0),
+                        srect.expand(3.0),
                         CornerRadius::same(3),
                         Stroke::new(
                             if emphasized { 2.0 } else { 1.0 },
-                            color.gamma_multiply(if emphasized { 1.0 } else { 0.55 }),
+                            color.gamma_multiply(if emphasized { 1.0 } else { 0.35 }),
                         ),
                         StrokeKind::Outside,
                     );
