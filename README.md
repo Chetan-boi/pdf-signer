@@ -5,8 +5,8 @@
 <h1 align="center">PDF Signer</h1>
 
 <p align="center">
-  Certificate-based digital signatures for PDF documents, following PAdES (ETSI EN 319 142) and ISO 32000-1.<br>
-  A cross-platform desktop application and command-line tool for macOS and Windows, written entirely in Rust.
+  A fast, native PDF reader for macOS and Windows with certificate-based digital signatures at its core.<br>
+  PAdES (ETSI EN 319 142) and ISO 32000-1 signing, written entirely in Rust.
 </p>
 
 <p align="center">
@@ -16,24 +16,25 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/signatures-valid.png" alt="A certified and counter-signed agreement with both signatures verified" width="900">
+  <img src="docs/screenshots/signature-panel.png" alt="A certified and counter-signed agreement with the signature panel open" width="920">
 </p>
 
-PDF Signer applies the same kind of signature that Adobe Acrobat calls a *certificate signature*: a
-cryptographic CMS signature bound to an X.509 certificate, embedded in the PDF and visible on the page.
-It is not a drawn or scanned signature. Every signature is appended as an incremental update, so signing
-never rewrites earlier content and never breaks the signatures that are already there.
+PDF Signer opens, searches and reads PDF documents like a desktop reader should, with tabs, thumbnails,
+bookmarks, text selection and fast HiDPI rendering. Its signature tools work the way Adobe Acrobat's
+certificate signatures do: drag a box, choose a digital ID, and the signature is appended as an incremental
+update. Nothing is rewritten, so earlier signatures stay valid. Opening a signed document shows at once who
+signed it, whether it was certified, and whether anything changed afterwards, down to the page.
 
 ## Contents
 
-- [Features](#features)
-- [Screenshots](#screenshots)
+- [Highlights](#highlights)
 - [Download](#download)
-- [Using the desktop app](#using-the-desktop-app)
-- [Signature styles and logos](#signature-styles-and-logos)
+- [Reading documents](#reading-documents)
+- [Signing documents](#signing-documents)
+- [Verifying signatures](#verifying-signatures)
+- [Signature appearance](#signature-appearance)
 - [Command-line tool](#command-line-tool)
 - [How signing works](#how-signing-works)
-- [Verification](#verification)
 - [Interoperability testing](#interoperability-testing)
 - [Building from source](#building-from-source)
 - [Packaging](#packaging)
@@ -43,59 +44,37 @@ never rewrites earlier content and never breaks the signatures that are already 
 - [Acknowledgements](#acknowledgements)
 - [License](#license)
 
-## Features
+## Highlights
 
-- **PAdES baseline signatures** (`ETSI.CAdES.detached`, SHA-256) with RSA 2048/3072 or ECDSA P-256/P-384 keys
-  from `.p12` / `.pfx` files.
-- **Certification on first signature.** The first signer certifies the document with DocMDP `P = 2`: page
-  content is locked, while form filling and further signatures remain allowed.
-- **Counter-signing.** Later signers append approval signatures. Earlier revisions, the DocMDP dictionary and
-  the original AcroForm are never modified in place.
-- **Strictly incremental.** New objects and a new cross-reference section are appended after the last
-  `%%EOF`. Classic xref tables and cross-reference streams are both supported, and the original style is kept.
-- **Vector signature appearance** at any position, showing `Digitally signed by <CN>`, an ISO-8601 UTC
-  timestamp with milliseconds, and optional name, e-mail, mobile, reason and location fields. Text is sized
-  to fit the box exactly and stays upright on rotated pages.
-- **Five appearance styles**: Classic, Minimal, Stamp, Logo watermark and Logo side. The styles contain no
-  personal data; the logo styles use any PNG, JPEG or TIFF logo, with white backgrounds made transparent
-  automatically. Organisation logos can be provided through a local `branding` folder.
-- **Verification** of every signature: ByteRange digest, CMS signature, ESS signing certificate, and a
-  comparison of each signed revision with the final file to detect content changed after signing.
-- **Desktop application** (egui + PDFium): HiDPI page rendering, drag-to-place signature boxes with a live
-  preview, a signature panel with Valid / Tampered status, and a built-in test certificate generator.
-- **Command-line tool** with `keygen`, `sign` and `verify` (plain text or JSON output).
-- **Self-signed certificate generation** with the key usages Acrobat expects of a signing certificate.
-- **Clear error handling.** Wrong certificate passwords, encrypted or restricted PDFs and a missing PDFium
-  library are reported in dialogs instead of crashing.
+**Reader**
 
-## Screenshots
+- Tabs for several documents, a Home view with recent files, and reopening at the page you left off.
+- Page thumbnails, document bookmarks (outline), page navigation, zoom presets, fit width and fit page,
+  Ctrl/Cmd + scroll and pinch zoom, a hand tool.
+- Find in document with highlighted results, text selection with copy, and select all on a page.
+- Light and dark themes, and a night reading mode that darkens pages while keeping their colours.
+- Document properties, export of the current page as PNG and of the full text.
 
-**Placing a signature.** Drag a rectangle on any page; the box shows a live preview of the final appearance
-and the sidebar reports the exact position in PDF points.
+**Signing**
 
-<img src="docs/screenshots/place-signature.png" alt="Placing a signature box on page 2" width="900">
+- An Acrobat-style workflow: *Sign with certificate*, drag a signature field, then sign in the
+  *Sign with a Digital ID* dialog with a live preview of the appearance.
+- PAdES baseline signatures (`ETSI.CAdES.detached`, SHA-256) with RSA 2048/3072 or ECDSA P-256/P-384 digital
+  IDs from `.p12` / `.pfx` files. Test IDs can be created in the app.
+- The first signature certifies the document with DocMDP `P = 2`, or locks it completely (`P = 1`). Later
+  signatures are approval signatures appended as new revisions.
+- Six appearance styles, including Acrobat's *Standard* look and two styles with an organisation logo. Name,
+  e-mail, mobile, reason and location fields, a timestamp with milliseconds in UTC or local time, and a
+  *Detect* button for the location.
 
-**Choosing a style.** Five appearance styles, with a live preview on the page. The logo styles use an
-organisation logo; here the fictional Northwind logo from `samples/`.
+**Verification**
 
-<img src="docs/screenshots/appearance-presets.png" alt="Appearance styles and logo selection" width="900">
-
-**Tampering is detected.** Here the fee on page 1 was changed after both parties signed. The signed bytes are
-still intact, but the content no longer matches what was signed, so both signatures are reported as
-tampered.
-
-<img src="docs/screenshots/tampered.png" alt="Both signatures reported as tampered after an edit" width="900">
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/generate-certificate.png" alt="Generate Test Certificate dialog"></td>
-    <td width="50%"><img src="docs/screenshots/error-bad-password.png" alt="Incorrect password dialog"></td>
-  </tr>
-  <tr>
-    <td align="center">Generating a self-signed test certificate</td>
-    <td align="center">A wrong certificate password</td>
-  </tr>
-</table>
+- An Acrobat-style message bar and signature panel with Valid / Tampered status for every signature.
+- A **tamper locator**: pages changed after signing are outlined in the document and marked on their
+  thumbnails, and each signature lists the affected pages.
+- **View signed version** opens any signature's revision exactly as it was signed, in a read-only tab.
+- Certificate details (subject, issuer, validity, key, algorithm, fingerprint) with certificate export, and
+  an HTML verification report.
 
 ## Download
 
@@ -114,35 +93,155 @@ The packages are not signed with an Apple Developer ID or a Windows code-signing
 - **Windows:** if SmartScreen appears, choose *More info*, then *Run anyway*. Keep `pdfium.dll` in the same
   folder as the executables.
 
-## Using the desktop app
+The `samples` folder of this repository contains an unsigned agreement, a certified and counter-signed copy,
+and a tampered copy to try the verification features with.
 
-1. **Open a PDF** with *Open PDF...*, Ctrl/Cmd+O, or by dropping the file onto the window. The
-   *Signatures* panel immediately lists any existing signatures with signer, time and status.
-2. **Choose a certificate.** Click *Load .p12 / .pfx...* and enter its password, or click
-   *Generate Test Cert...* to create a self-signed certificate. The generated file is saved and loaded
-   automatically.
-3. **Fill in the details** you want in the box: name, e-mail, mobile, reason and location. All are optional;
-   empty fields are left out. The app remembers them (never the password) for next time.
-4. **Choose a style** under *Appearance*. For the logo styles, pick a logo from the list or click
-   *Choose image...*.
-5. **Place the signature.** Drag a rectangle on any page. A single click drops a default-sized box. Tick
-   *Invisible signature* to sign without a box.
-6. **Click *Sign & Save PDF*** and choose where to save. The signed file is written next to the original by
-   default and reopened at once, so the new signature appears in the panel with its verification result.
+## Reading documents
 
-The sidebar states what the next signature will be: the first signature certifies the document, later ones
-are approval signatures. Click a signature card to see its details and jump to its page; signature boxes on
-the page are outlined in green (valid) or red (tampered).
+<img src="docs/screenshots/home.png" alt="Home view with tools and recent files" width="920">
 
-Keyboard shortcuts: Ctrl/Cmd+O open, Ctrl/Cmd + and Ctrl/Cmd - zoom, Ctrl/Cmd+0 fit width.
+The Home view offers the main tools and lists recently opened files with the page you were reading. Open
+files with *Open a file*, Ctrl/Cmd+O, or by dropping them onto the window; each document opens in its own tab.
+
+<img src="docs/screenshots/reader.png" alt="Reading with thumbnails, search results and a text selection" width="920">
+
+The toolbar provides the select and hand tools, page navigation, zoom and search. The navigation pane on
+the left switches between page thumbnails, bookmarks and the signature panel. Search results are
+highlighted in the page, with the current one in orange; Enter and Shift+Enter move between them. Drag with
+the select tool to select text, double-click to select a word, and copy with Ctrl/Cmd+C or the context
+menu.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/dark-theme.png" alt="Dark theme with the bookmarks pane"></td>
+    <td width="50%"><img src="docs/screenshots/night-mode.png" alt="Night reading mode"></td>
+  </tr>
+  <tr>
+    <td align="center">Dark theme with the document outline</td>
+    <td align="center">Night reading mode</td>
+  </tr>
+</table>
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl/Cmd+O, Ctrl/Cmd+W, Ctrl+Tab | Open, close tab, next tab |
+| Ctrl/Cmd+F | Find in document |
+| Ctrl/Cmd + / - , Ctrl/Cmd+0, 1, 2 | Zoom in / out, fit width, actual size, fit page |
+| PageDown / PageUp, Home / End | Next / previous page, first / last page |
+| Ctrl/Cmd+A, Ctrl/Cmd+C | Select all text on the page, copy |
+| Ctrl/Cmd+Shift+S | Sign with certificate |
+| Ctrl/Cmd+D | Document properties |
+
+## Signing documents
+
+1. Click **Sign with certificate**. A banner asks you to drag a rectangle where the signature should appear;
+   a single click places a default-sized field.
+2. The **Sign with a Digital ID** dialog opens. Choose a digital ID (add a `.p12` / `.pfx` file, or
+   *Create test ID* for a self-signed one) and enter its password. Unlocked IDs stay unlocked for the
+   session; passwords are never stored.
+3. Choose an appearance and fill in the details to show. The preview uses the proportions of the field you
+   drew. *Detect* fills in the location, and *Lock document after signing* certifies with "no changes
+   allowed" when the document has no signature yet.
+4. Click **Sign** and choose where to save. The signed file opens in the same tab with the new signature
+   selected in the signature panel.
+
+<img src="docs/screenshots/sign-dialog.png" alt="The Sign with a Digital ID dialog with the Standard appearance" width="920">
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/place-signature.png" alt="Placing a signature field"></td>
+    <td width="50%"><img src="docs/screenshots/sign-dialog-logo.png" alt="Signing with a logo style and local time"></td>
+  </tr>
+  <tr>
+    <td align="center">Placing the signature field</td>
+    <td align="center">Logo style, mobile number and local time</td>
+  </tr>
+</table>
+
+Sign *Invisibly* (Sign menu) adds a signature without a visible field. Details you enter (name, e-mail,
+mobile, reason, location, style, logo) are remembered between launches; the digital ID list remembers the
+files and the names of their certificates.
+
+**Location detection.** The *Detect* button looks up the approximate city of your internet connection with
+[ipapi.co](https://ipapi.co) and falls back to the city of the computer's time zone when there is no network.
+Nothing is sent unless you click the button.
+
+## Verifying signatures
+
+<img src="docs/screenshots/tampered.png" alt="A tampered document: the message bar, the signature panel and the changed page" width="920">
+
+Every document is verified when it opens. The message bar under the toolbar summarises the result in the way
+Acrobat does ("Certified by Anna Weber. Signed and all signatures are valid.", or a red warning). The
+signature panel lists the signatures in revision order; expand one to see why it is valid or not, the pages
+changed after it was applied, its reason, location and field, and buttons for the certificate and the signed
+version.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/signed-version.png" alt="Viewing the signed version of a revision"></td>
+    <td width="50%"><img src="docs/screenshots/certificate.png" alt="Signature properties with certificate details"></td>
+  </tr>
+  <tr>
+    <td align="center">View signed version: the document exactly as signed</td>
+    <td align="center">Certificate details</td>
+  </tr>
+</table>
+
+Verification combines two layers:
+
+1. **Cryptographic checks** (through [`underskrift`](https://crates.io/crates/underskrift)): the ByteRange
+   layout, the message digest over the signed bytes, the CMS signature, and the ESS signing certificate
+   reference.
+2. **Revision comparison.** For every signature, the revision it signed is reopened and the content of each
+   page (content streams, resources, fonts and images, but not annotations or form fields) is compared with
+   the final file. A signature is reported as **Tampered** if its bytes were altered *or* if page content was
+   changed in a later, unsigned revision; the changed pages are reported individually. For certified
+   documents, comments added after a `P = 2` certification and any change after a `P = 1` certification are
+   reported too.
+
+| Status | Meaning |
+| --- | --- |
+| Valid | The signature verifies and the signed content is unchanged. |
+| Tampered | The signed bytes were modified, or the page content changed after signing. |
+| Invalid | The signature cannot be verified (malformed, unsupported, or a substituted certificate). |
+
+Trust is reported separately. Self-signed certificates verify cryptographically but are flagged as not
+issued by a certificate authority. *Sign > Export Verification Report* saves a self-contained HTML report.
+
+## Signature appearance
+
+| Style | Description |
+| --- | --- |
+| Standard (default) | Acrobat's look: the name large on the left, the details on the right, no frame. Stacked in narrow fields. |
+| Classic | Light panel with an accent bar on the left. |
+| Minimal | White panel with a hairline border. |
+| Stamp | Centred text inside a rounded double border. |
+| Logo watermark | The logo, faded to 16 % opacity, behind the text. |
+| Logo side | The logo in a column on the left, a divider, and the text on the right. |
+
+Every style shows `Digitally signed by <CN>`, then any of *Name* (when it differs from the certificate
+name), *Email*, *Mobile*, the *Date* with milliseconds (`2026-12-01T17:01:30.032Z`, or with the local UTC
+offset such as `2026-12-01T22:31:02.359+05:30`), *Reason* and *Location*. E-mail and mobile number are also
+written to the signature's `/ContactInfo` entry. The styles themselves carry no personal information.
+
+**Logos.** Logos (PNG, JPEG or TIFF) are embedded as image XObjects with a soft mask, so transparency is
+preserved. When an image has no alpha channel, near-white pixels are made transparent, colours along
+anti-aliased edges are restored, and empty borders are trimmed.
+
+**The `branding` folder.** Logos placed in a `branding` folder appear in the app's logo list, named after the
+file (`Acme-Corp.png` becomes "Acme Corp"). The app looks next to the executable, in the macOS bundle's
+`Contents/Resources/branding`, and in the working directory. The repository's `branding/` folder is ignored
+by git and the packaging scripts copy its images into the package, so an internal build can ship with company
+logos while the public source and releases contain none.
 
 ## Command-line tool
 
 ```text
 pdf-signer keygen  --cn <NAME> [--org ..] [--country ..] [--email ..] [--algorithm rsa2048|rsa3072|ecdsa-p256] -o <FILE.p12>
 pdf-signer sign    <IN.pdf> -o <OUT.pdf> --p12 <FILE.p12> [--page N] [--rect X,Y,W,H | --invisible]
-                   [--style classic|minimal|stamp|logo-watermark|logo-side] [--logo IMAGE]
+                   [--style standard|classic|minimal|stamp|logo-watermark|logo-side] [--logo IMAGE]
                    [--name ..] [--email ..] [--mobile ..] [--reason ..] [--location ..]
+                   [--lock] [--local-time] [--no-certify]
 pdf-signer verify  <FILE.pdf> [--trust CERT.pem]... [--json]
 ```
 
@@ -150,16 +249,13 @@ Passwords can be given with `--password`, `--password-file`, the `PDF_SIGNER_PAS
 variable, or typed at the prompt. Coordinates are PDF points with the origin at the bottom-left of the page.
 
 ```sh
-# Create two identities
 pdf-signer keygen --cn "Anna Weber" --org "Northwind Analytics GmbH" --country DE -o anna.p12
 pdf-signer keygen --cn "James Carter" --algorithm ecdsa-p256 -o james.p12
 
-# Anna certifies the document with her company logo, James counter-signs on page 2
-pdf-signer sign agreement.pdf -o signed.pdf --p12 anna.p12 --page 2 --rect 64,540,250,86 \
-    --style logo-side --logo northwind-logo.png --email anna.weber@example.com \
-    --reason "Approved on behalf of Northwind" --location "Berlin, Germany"
-pdf-signer sign signed.pdf -o countersigned.pdf --p12 james.p12 --page 2 --rect 322,540,210,86 \
-    --style stamp --email james.carter@example.com \
+# Anna certifies the agreement, James counter-signs on page 2
+pdf-signer sign agreement.pdf -o signed.pdf --p12 anna.p12 --page 2 --rect 64,562,236,60 \
+    --email anna.weber@example.com --reason "Approved on behalf of Northwind" --location "Berlin, Germany"
+pdf-signer sign signed.pdf -o countersigned.pdf --p12 james.p12 --page 2 --rect 314,562,236,60 \
     --reason "Accepted by Contoso" --location "London, United Kingdom"
 
 pdf-signer verify countersigned.pdf
@@ -171,10 +267,10 @@ Certified document, DocMDP P=2 (form filling and signing allowed)
 
 [1] VALID  Signature1
     Signer:   Anna Weber
-    Time:     2026-11-29T07:43:08Z
+    Time:     2026-12-01T17:01:30Z
     Reason:   Approved on behalf of Northwind
     Location: Berlin, Germany
-    Widget:   page 2 at [64.0 540.0 314.0 626.0]
+    Widget:   page 2 at [64.0 562.0 300.0 622.0]
     - Signed content is intact; later revisions only add signatures or form data.
     - Certification signature (DocMDP P=2: form filling and signing allowed).
     - Self-signed certificate: the signer's identity has not been verified by a certificate authority.
@@ -185,33 +281,7 @@ Certified document, DocMDP P=2 (form filling and signing allowed)
 ```
 
 `verify` exits with status 0 when every signature is valid, 1 when any signature is invalid or tampered,
-and 2 on errors. Use `--json` for machine-readable output and `--trust` to mark certificates as trusted
-anchors.
-
-## Signature styles and logos
-
-| Style | Description |
-| --- | --- |
-| Classic | Light panel with an accent bar on the left. |
-| Minimal | White panel with a hairline border. |
-| Stamp | Centred text inside a rounded double border. |
-| Logo watermark | The logo, faded to 16 % opacity, behind the text. |
-| Logo side | The logo in a column on the left, a divider, and the text on the right. |
-
-Every style shows the same information: `Digitally signed by <CN>`, then any of *Name* (when it differs
-from the certificate name), *Email*, *Mobile*, the *Date* with milliseconds (for example
-`2026-11-29T07:43:08.480Z`), *Reason* and *Location*. E-mail and mobile number are also written to the
-signature's `/ContactInfo` entry. The styles themselves carry no personal information.
-
-**Logos.** Logos are embedded as image XObjects with a soft mask, so transparency is preserved. When an
-image has no alpha channel, near-white pixels are made transparent, colours along anti-aliased edges are
-restored, and empty borders are trimmed. Images larger than 900 pixels are downscaled.
-
-**The `branding` folder.** Logos placed in a `branding` folder appear in the app's *Logo* list, named after
-the file (`Acme-Corp.png` becomes "Acme Corp"). The app looks next to the executable, in the macOS bundle's
-`Contents/Resources/branding`, and in the working directory. The repository's `branding/` folder is ignored
-by git, and the packaging scripts copy its images into the package. This gives an internal build with
-company logos preinstalled, while the public source and release builds contain none.
+and 2 on errors. Use `--json` for machine-readable output and `--trust` to mark certificates as trusted.
 
 ## How signing works
 
@@ -222,7 +292,7 @@ Each signature is one incremental update appended to the file:
 N 0 obj <</Type/Sig/SubFilter/ETSI.CAdES.detached
          /ByteRange [0 a b c] /Contents <CMS ...> /M (D:...)
          /Reason (...) /Location (...) /Reference [DocMDP]>>  <- certification only
-   widget annotation + signature field (/FT /Sig), appearance XObject, fonts
+   widget annotation + signature field (/FT /Sig), appearance XObject, fonts, logo image
    new revision of the AcroForm (field appended, SigFlags 3)
    new revision of the page /Annots
    new revision of the catalog (/Perms /DocMDP)              <- certification only
@@ -231,40 +301,16 @@ xref / xref stream, trailer /Prev -> previous section, %%EOF
 
 - **ByteRange** covers the whole file except the `/Contents` hex string. The SHA-256 digest of those bytes is
   signed into a CAdES-detached CMS structure with the `signingCertificateV2` attribute, as PAdES requires.
-- **Certification.** When the document has no signature yet, the signature dictionary gets a
-  `/Reference` entry with `/TransformMethod /DocMDP` and `/TransformParams << /P 2 /V /1.2 >>`, and the
-  catalog points to it from `/Perms /DocMDP`. Signing an already certified document adds an approval
+- **Certification.** When the document has no signature yet, the signature dictionary gets a `/Reference`
+  entry with `/TransformMethod /DocMDP` and `/TransformParams << /P 2 /V /1.2 >>` (or `/P 1` when locking),
+  and the catalog points to it from `/Perms /DocMDP`. Signing an already certified document adds an approval
   signature instead; a document certified with `P = 1` is refused.
 - **Approval signatures** append new revisions of the AcroForm and the page's annotation list. The
   certification signature dictionary is not touched, and the original objects remain byte-for-byte in place.
 - **Appearance.** The widget's normal appearance is a Form XObject drawn with vector operators and the
-  standard Helvetica fonts, plus an image XObject with a soft mask for the logo styles. The desktop app's
-  preview is painted from the same list of shapes, so it matches the signed output.
-
-## Verification
-
-Verification combines two layers:
-
-1. **Cryptographic checks** (through [`underskrift`](https://crates.io/crates/underskrift)): the ByteRange
-   layout, the message digest over the signed bytes, the CMS signature, and the ESS signing certificate
-   reference.
-2. **Revision comparison.** For every signature, the revision it signed is reopened and the content of each
-   page (content streams, resources, fonts and images, but not annotations or form fields) is compared with
-   the final file. A signature is reported as **Tampered** if its bytes were altered *or* if page content was
-   changed in a later, unsigned revision. For certified documents, comments added after a `P = 2`
-   certification are also reported.
-
-Statuses:
-
-| Status | Meaning |
-| --- | --- |
-| Valid | The signature verifies and the signed content is unchanged. |
-| Tampered | The signed bytes were modified, or the page content changed after signing. |
-| Invalid | The signature cannot be verified (malformed or unsupported). |
-
-Trust is reported separately. Self-signed certificates verify cryptographically but are flagged as not
-issued by a certificate authority. Pass `--trust` on the command line to treat specific certificates as
-trusted.
+  standard Helvetica fonts, plus an image XObject with a soft mask for the logo styles. On pages with
+  `/Rotate`, the appearance is counter-rotated so it reads upright. The app's previews are painted from the
+  same list of shapes, so they match the signed output.
 
 ## Interoperability testing
 
@@ -272,9 +318,9 @@ Signed files were checked with independent tools during development:
 
 | Tool | Result |
 | --- | --- |
-| Poppler `pdfsig` (NSS) | Both signatures of a certified, counter-signed document: *Signature is Valid*. After flipping a byte in the original content: *Digest Mismatch* for both. |
+| Poppler `pdfsig` (NSS) | Every signature of certified, counter-signed and locked documents in all styles: *Signature is Valid*. After flipping a byte in the original content: *Digest Mismatch* for all signatures. |
 | `qpdf --check` | No syntax or stream errors, for files with classic xref tables and with cross-reference streams. |
-| pyHanko 0.38 with Acrobat-equivalent change rules | Certification level `FILL_FORMS` (P=2), `docmdp_ok = True`, intact and valid for both signers. |
+| pyHanko 0.38 with Acrobat-equivalent change rules | Certification level `FILL_FORMS` (P=2), `docmdp_ok = True`, intact and valid for every signer, including logo styles. |
 
 Two notes on other validators:
 
@@ -286,20 +332,20 @@ Two notes on other validators:
   as well and reports such a document as tampered.
 
 The structures written (PAdES CMS, DocMDP transform parameters, incremental AcroForm revisions) follow those
-Adobe Acrobat produces. When opening a document in Acrobat, a self-signed certificate shows as
-*validity unknown* until it is added to the trusted certificates.
+Adobe Acrobat produces. In Acrobat, a self-signed certificate shows as *validity unknown* until it is added to
+the trusted certificates.
 
 ## Building from source
 
-Requirements: a current stable Rust toolchain (1.95 or newer, required by egui 0.37; developed with 1.97). The GUI loads PDFium at runtime; the build itself needs no C
-toolchain beyond what Rust uses by default.
+Requirements: a current stable Rust toolchain (1.95 or newer, required by egui 0.37; developed with 1.97).
+The app loads PDFium at runtime; the build itself needs no C toolchain beyond what Rust uses by default.
 
 ```sh
 git clone https://github.com/Chetan-boi/pdf-signer.git
 cd pdf-signer
 
 cargo test --workspace                 # unit and integration tests
-cargo build --release                  # CLI and GUI
+cargo build --release                  # CLI and desktop app
 
 scripts/fetch-pdfium.sh                # downloads PDFium for the host into libs/<platform>/
 cargo run --release -p signer-gui      # start the desktop app
@@ -309,16 +355,19 @@ cargo run --release -p signer-cli -- --help
 On Windows, run `.\package.ps1` once (it downloads `pdfium.dll` into `libs\windows-x64\`), or download it
 from [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries/releases) yourself.
 
-The desktop app looks for PDFium in this order: the `PDFIUM_DYNAMIC_LIB_PATH` environment variable (a file
-or a directory), the executable's directory, `../Frameworks` inside a macOS app bundle, `libs/<platform>/`
-in the working directory, and finally the system library path. If none is found, the app opens with a
-*Locate PDFium...* button.
+The app looks for PDFium in this order: the `PDFIUM_DYNAMIC_LIB_PATH` environment variable (a file or a
+directory), the executable's directory, `../Frameworks` inside a macOS app bundle, `libs/<platform>/` in the
+working directory, and the system library path. If none is found, it explains this and offers
+*File > Locate PDFium*.
 
-The repository also contains two examples:
+Other tools in the repository:
 
 ```sh
-cargo run -p signer-core --example sample_pdf -- samples/agreement.pdf          # the sample document
+cargo run -p signer-core --example sample_pdf -- samples/agreement.pdf          # the sample agreement
 cargo run -p signer-core --example tamper_demo -- signed.pdf tampered.pdf "EUR 18,000" "EUR 81,000"
+
+# Render the real app offscreen (egui_kittest + wgpu) for screenshots; see crates/signer-gui/src/scenario.rs
+SCN_OUT=home.png SCN_HOME=1 cargo run -p signer-gui --features screenshots --bin pdf-signer-shots
 ```
 
 ## Packaging
@@ -328,33 +377,28 @@ cargo run -p signer-core --example tamper_demo -- signed.pdf tampered.pdf "EUR 1
 | `./package.sh` | macOS | `dist/PDF Signer.app` with `libpdfium.dylib` in `Contents/Frameworks`, ad-hoc signed, plus zip archives. `--universal` builds a single arm64 + x86_64 bundle. |
 | `.\package.ps1` | Windows | `dist\PDF-Signer-<version>-windows-x64\` containing `PDF Signer.exe`, `pdf-signer.exe` and `pdfium.dll` side by side, plus a zip. |
 
-Both scripts also copy any logos from `branding/` into the package (see
-[Signature styles and logos](#signature-styles-and-logos)).
-
 Both scripts download the pinned PDFium build (`chromium/8125`, matching `pdfium-render`'s API) if it is not
-already in `libs/`. Publishing a GitHub release runs the same scripts in
-[`.github/workflows/release.yml`](.github/workflows/release.yml) and attaches the archives.
+already in `libs/`, and copy any logos from `branding/` into the package. Publishing a GitHub release runs
+the same scripts in [`.github/workflows/release.yml`](.github/workflows/release.yml) and attaches the archives.
 
 ## Using the library
 
 `signer-core` has no GUI dependencies and can be used on its own:
 
 ```rust
-use signer_core::{
-    sign_pdf, verify_pdf, AppearancePreset, LogoImage, SignRequest, SignatureRect, SigningIdentity,
-};
+use signer_core::{sign_pdf, verify_pdf, AppearancePreset, SignRequest, SignatureRect, SigningIdentity};
 
 let identity = SigningIdentity::from_p12_file("anna.p12", "password")?;
 let pdf = std::fs::read("agreement.pdf")?;
 
 let signed = sign_pdf(&pdf, &identity, &SignRequest {
     page: 1, // zero-based
-    rect: Some(SignatureRect { x: 64.0, y: 560.0, width: 210.0, height: 66.0 }),
+    rect: Some(SignatureRect { x: 64.0, y: 562.0, width: 236.0, height: 60.0 }),
     reason: Some("Approved".into()),
     location: Some("Berlin".into()),
     email: Some("anna.weber@example.com".into()),
-    preset: AppearancePreset::LogoSide,
-    logo: Some(LogoImage::from_file("logo.png")?),
+    preset: AppearancePreset::Standard,
+    local_time: true,
     ..Default::default()
 })?;
 assert!(signed.certified);
@@ -368,35 +412,45 @@ assert!(report.all_valid());
 
 ```text
 crates/
-  signer-core/   signing, verification, key generation, appearance streams (no GUI dependencies)
+  signer-core/   signing, verification, key generation, appearances (no GUI dependencies)
     src/incremental.rs   byte-exact incremental writer and PDF serialiser
     src/sign.rs          certification and approval signatures
-    src/verify.rs        verification and revision comparison
-    src/appearance.rs    vector appearance stream and text layout
+    src/verify.rs        verification, revision comparison, certificate details
+    src/appearance.rs    appearance styles, logos and text layout
     src/keygen.rs        self-signed PKCS#12 generation
     tests/signing.rs     end-to-end tests
   signer-cli/    pdf-signer command-line tool
-  signer-gui/    desktop application (eframe/egui, pdfium-render, rfd)
+  signer-gui/    desktop reader (eframe/egui, pdfium-render, rfd)
+    src/app.rs           menus, tabs, toolbar, message bar
+    src/viewer.rs        page canvas: rendering, search, selection, placement
+    src/navpane.rs       thumbnails, bookmarks, signature panel
+    src/sign_dialog.rs   Sign with a Digital ID dialog
+    src/home.rs          Home view
+    src/document.rs      PDFium document, text, outline and texture caches
 scripts/fetch-pdfium.sh  PDFium download helper
 package.sh, package.ps1  macOS and Windows packaging
 assets/                  application icon
 branding/                local organisation logos (ignored by git)
-samples/                 sample agreement and the fictional Northwind demo logo
+samples/                 sample agreement, signed and tampered copies, demo logo
 ```
 
-The integration tests cover the three core guarantees (a certification signature with DocMDP `P = 2`
-verifies; a counter-signature with a second certificate verifies for both signers; flipping one byte of the
-original content stream fails both signatures) plus cross-reference streams, invisible signatures, content
-changed in an unsigned revision, every appearance style with and without logos, millisecond timestamps,
-wrong passwords and invalid placements.
+The integration tests cover the core guarantees (a certification signature with DocMDP `P = 2` verifies; a
+counter-signature with a second certificate verifies for both signers; flipping one byte of the original
+content stream fails both signatures) plus locking with `P = 1`, cross-reference streams, invisible
+signatures, content changed in an unsigned revision with per-page reporting, certificate details, every
+appearance style with and without logos, millisecond timestamps, wrong passwords and invalid placements.
 
 ## Limitations
 
 - Signatures are PAdES baseline B-B. Trusted timestamps (B-T) and embedded revocation data (B-LT/B-LTA) are
   not added yet.
-- Encrypted PDFs cannot be signed. Remove the security settings first.
-- The test certificates are self-signed and are meant for evaluation. For legally meaningful signatures,
-  use a certificate issued by a certificate authority.
+- Encrypted PDFs can be read when they have no open password, but not signed. Remove the security settings
+  first.
+- Printing, annotations and form filling are not implemented yet; use *File > Save a Copy* and print from
+  another application.
+- Text selection works within one page at a time.
+- The test digital IDs are self-signed and meant for evaluation. For legally meaningful signatures, use a
+  certificate issued by a certificate authority.
 - `underskrift`'s software signer hashes the digest a second time for ECDSA keys, which produces signatures
   that other verifiers reject. PDF Signer uses its own ECDSA signer that signs the digest as a prehash; RSA
   keys use `underskrift` directly.
@@ -407,7 +461,9 @@ wrong passwords and invalid placements.
 - [lopdf](https://crates.io/crates/lopdf) for PDF parsing
 - [PDFium](https://pdfium.googlesource.com/pdfium/) via [pdfium-render](https://crates.io/crates/pdfium-render),
   with prebuilt binaries from [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)
-- [egui / eframe](https://github.com/emilk/egui) and [rfd](https://crates.io/crates/rfd) for the desktop app
+- [egui / eframe](https://github.com/emilk/egui), [egui_kittest](https://crates.io/crates/egui_kittest) and
+  [rfd](https://crates.io/crates/rfd) for the desktop app
+- [Material Symbols](https://fonts.google.com/icons) via [egui_material_icons](https://crates.io/crates/egui_material_icons)
 - [rcgen](https://crates.io/crates/rcgen), [p12](https://crates.io/crates/p12) and the RustCrypto crates for
   key and certificate handling
 

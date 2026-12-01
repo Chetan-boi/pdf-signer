@@ -1,242 +1,394 @@
-//! Application state and UI.
+//! Application shell: menu bar, tabs, toolbar, panels and global actions.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{
-    vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Layout, Modal, Pos2,
-    Rect, RichText, Sense, Stroke, StrokeKind, Ui,
+    vec2, Align, Color32, CornerRadius, Id, Key, KeyboardShortcut, Layout, Modifiers, RichText,
+    Sense, Stroke, Ui,
 };
+use egui_material_icons::icons;
 use pdfium_render::prelude::Pdfium;
-use signer_core::{
-    appearance, sign_pdf, CertifyMode, KeyAlgorithm, KeygenOptions, SignRequest, SignatureInfo,
-    SignatureRect, SignatureStatus, SignerError, SigningIdentity,
-};
-use signer_core::{AppearancePreset, LogoImage};
+use signer_core::{AppearancePreset, LogoImage, SigningIdentity};
 
 use crate::branding::{self, BrandLogo};
+use crate::dialogs::{ErrorPopup, KeygenForm};
 use crate::document::{guarded, Document};
-use crate::pdfium_loader;
+use crate::navpane::{self, NavEvent};
+use crate::sign_dialog::SignDialog;
 use crate::theme;
+use crate::viewer::{DocTab, Fit, Nav, Preview, Tool, ViewerEvent, ZOOM_STEPS};
+use crate::{home, pdfium_loader};
 
 /// Scripted scenarios used to capture the README screenshots (`--features screenshots`).
 #[cfg(feature = "screenshots")]
 #[path = "scenario.rs"]
-mod scenario;
+pub(crate) mod scenario;
 
-const ZOOM_STEPS: [f32; 13] = [
-    0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0, 4.0,
-];
-const PAGE_GAP: f32 = 18.0;
-const PAGE_MARGIN: f32 = 24.0;
-/// Pages rasterised per frame at most, so scrolling stays responsive.
-const RENDER_BUDGET: usize = 2;
-const MIN_BOX: (f64, f64) = (40.0, 18.0);
-
-/// A visible signature box chosen by the user.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Placement {
-    page: usize,
-    /// `[llx, lly, urx, ury]` in PDF user space.
-    rect: [f64; 4],
+/// A digital ID file the user has added. The certificate is encrypted in the
+/// file, so its name is remembered from the last time it was unlocked.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct IdEntry {
+    pub path: PathBuf,
+    pub cn: Option<String>,
+    pub org: Option<String>,
+    pub expires: Option<String>,
 }
 
-/// An in-progress rectangle drag, in display points relative to the page's top-left.
-#[derive(Clone, Copy)]
-struct Drag {
-    page: usize,
-    start: (f64, f64),
-    current: (f64, f64),
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct RecentFile {
+    pub path: PathBuf,
+    pub opened: u64,
+    pub page: usize,
+    pub pages: usize,
 }
 
-/// The logo chosen for the logo presets.
-struct LoadedLogo {
-    label: String,
-    path: PathBuf,
-    image: LogoImage,
-    texture: Option<egui::TextureHandle>,
-}
-
-/// Preferences remembered between launches (never the certificate password).
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+/// Preferences remembered between launches (never passwords).
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-struct Settings {
-    name: String,
-    email: String,
-    mobile: String,
-    reason: String,
-    location: String,
-    preset: String,
-    logo_path: Option<PathBuf>,
-    p12_path: Option<PathBuf>,
+pub struct Settings {
+    pub name: String,
+    pub email: String,
+    pub mobile: String,
+    pub reason: String,
+    pub location: String,
+    pub preset: String,
+    pub logo_path: Option<PathBuf>,
+    pub local_time: bool,
+    pub digital_ids: Vec<IdEntry>,
+    pub last_id: Option<PathBuf>,
+    pub recent: Vec<RecentFile>,
+    pub dark: bool,
+    pub night: bool,
+    pub nav_default: bool,
+    /// From version 0.2: migrated into `digital_ids`.
+    pub p12_path: Option<PathBuf>,
 }
 
-struct ErrorPopup {
-    title: String,
-    message: String,
-}
-
-struct KeygenForm {
-    cn: String,
-    org: String,
-    email: String,
-    country: String,
-    algorithm: KeyAlgorithm,
-    days: u32,
-    password: String,
-    confirm: String,
-    working: Option<Receiver<Result<Vec<u8>, String>>>,
-    error: Option<String>,
-}
-
-impl Default for KeygenForm {
+impl Default for Settings {
     fn default() -> Self {
         Self {
-            cn: String::new(),
-            org: String::new(),
+            name: String::new(),
             email: String::new(),
-            country: String::new(),
-            algorithm: KeyAlgorithm::Rsa2048,
-            days: 365 * 3,
-            password: String::new(),
-            confirm: String::new(),
-            working: None,
-            error: None,
+            mobile: String::new(),
+            reason: String::new(),
+            location: String::new(),
+            preset: AppearancePreset::Standard.id().into(),
+            logo_path: None,
+            local_time: false,
+            digital_ids: Vec::new(),
+            last_id: None,
+            recent: Vec::new(),
+            dark: false,
+            night: false,
+            nav_default: true,
+            p12_path: None,
         }
     }
 }
 
-pub struct SignerApp {
-    #[cfg(feature = "screenshots")]
-    pub(crate) scenario: Option<scenario::Scenario>,
-    pdfium: Result<&'static Pdfium, String>,
-    doc: Option<Document>,
-    zoom: f32,
-    fit_width: bool,
-    scroll_to: Option<f32>,
-    last_title: String,
-
-    // Signing form
-    p12_path: Option<PathBuf>,
-    p12_bytes: Option<Vec<u8>>,
-    password: String,
-    identity: Option<SigningIdentity>,
-    reason: String,
-    location: String,
-    name: String,
-    email: String,
-    mobile: String,
-    preset: AppearancePreset,
-    branding: Vec<BrandLogo>,
-    logo: Option<LoadedLogo>,
-    invisible: bool,
-    placement: Option<Placement>,
-    drag: Option<Drag>,
-    placing_hint: bool,
-
-    selected_sig: Option<usize>,
-    /// One-shot scroll offset for the sidebar (used by scripted scenarios).
-    sidebar_scroll: Option<f32>,
-    keygen: Option<KeygenForm>,
-    error: Option<ErrorPopup>,
-    status: String,
+/// The logo chosen for the logo styles.
+pub struct LoadedLogo {
+    pub label: String,
+    pub path: PathBuf,
+    pub image: LogoImage,
+    pub texture: Option<egui::TextureHandle>,
 }
 
-impl SignerApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
-        theme::apply(&cc.egui_ctx);
+pub struct App {
+    #[cfg(feature = "screenshots")]
+    pub(crate) scenario: Option<scenario::Scenario>,
+    pub(crate) pdfium: Result<&'static Pdfium, String>,
+    pub(crate) tabs: Vec<DocTab>,
+    /// `None` shows the Home view.
+    pub(crate) active: Option<usize>,
+    next_id: u64,
+    pub(crate) settings: Settings,
+    pub(crate) preset: AppearancePreset,
+    pub(crate) branding: Vec<BrandLogo>,
+    pub(crate) logo: Option<LoadedLogo>,
+    /// Digital IDs unlocked in this session, by file.
+    pub(crate) unlocked: HashMap<PathBuf, SigningIdentity>,
+    pub(crate) sign_dialog: Option<SignDialog>,
+    pub(crate) keygen: Option<KeygenForm>,
+    pub(crate) error: Option<ErrorPopup>,
+    pub(crate) properties: bool,
+    pub(crate) sig_properties: Option<usize>,
+    pub(crate) about: bool,
+    pub(crate) shortcuts: bool,
+    toast: Option<(String, f64)>,
+    pub(crate) status: String,
+    last_title: String,
+    applied_dark: Option<bool>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+const SC_OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const SC_CLOSE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+const SC_FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+const SC_SIGN: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+const SC_PROPS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+const SC_ZOOM_IN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals);
+const SC_ZOOM_IN2: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus);
+const SC_ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
+const SC_FIT_W: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
+const SC_ACTUAL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
+const SC_FIT_P: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2);
+const SC_SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
+const SC_NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
+
+/// All shortcuts, for the help dialog.
+pub fn shortcut_list() -> Vec<(&'static str, KeyboardShortcut)> {
+    vec![
+        ("Open a PDF", SC_OPEN),
+        ("Close tab", SC_CLOSE),
+        ("Next tab", SC_NEXT_TAB),
+        ("Find in document", SC_FIND),
+        ("Sign with certificate", SC_SIGN),
+        ("Document properties", SC_PROPS),
+        ("Zoom in", SC_ZOOM_IN),
+        ("Zoom out", SC_ZOOM_OUT),
+        ("Fit width", SC_FIT_W),
+        ("Actual size", SC_ACTUAL),
+        ("Fit page", SC_FIT_P),
+        ("Select all text on page", SC_SELECT_ALL),
+    ]
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial: Vec<PathBuf>) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
         let pdfium = guarded(pdfium_loader::bind).and_then(|r| r);
+        #[cfg(feature = "screenshots")]
+        let scenario = scenario::Scenario::from_env();
+        #[cfg(feature = "screenshots")]
+        let restore = scenario.is_none();
+        #[cfg(not(feature = "screenshots"))]
+        let restore = true;
+        let mut settings: Settings = if restore {
+            cc.storage
+                .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+                .unwrap_or_default()
+        } else {
+            Settings::default()
+        };
+        if let Some(p) = settings.p12_path.take() {
+            if !settings.digital_ids.iter().any(|d| d.path == p) {
+                settings.digital_ids.push(IdEntry {
+                    path: p.clone(),
+                    cn: None,
+                    org: None,
+                    expires: None,
+                });
+                settings.last_id = Some(p);
+            }
+        }
+        settings.digital_ids.retain(|d| d.path.is_file());
+        theme::apply(&cc.egui_ctx, settings.dark);
+
         let mut app = Self {
             #[cfg(feature = "screenshots")]
-            scenario: scenario::Scenario::from_env(),
+            scenario,
             error: pdfium.as_ref().err().map(|_| ErrorPopup {
                 title: "PDFium library not found".into(),
                 message: format!(
                     "PDF Signer needs the PDFium library ({}) to display documents. Place it next to the \
-                     application, set the PDFIUM_DYNAMIC_LIB_PATH environment variable, or click \
-                     \"Locate PDFium...\" to choose the file.",
+                     application, set the PDFIUM_DYNAMIC_LIB_PATH environment variable, or choose \
+                     File > Locate PDFium to select the file.",
                     pdfium_loader::library_file_name()
                 ),
             }),
             pdfium,
-            doc: None,
-            zoom: 1.0,
-            fit_width: true,
-            scroll_to: None,
-            last_title: String::new(),
-            p12_path: None,
-            p12_bytes: None,
-            password: String::new(),
-            identity: None,
-            reason: String::new(),
-            location: String::new(),
-            name: String::new(),
-            email: String::new(),
-            mobile: String::new(),
-            preset: AppearancePreset::Classic,
+            tabs: Vec::new(),
+            active: None,
+            next_id: 1,
+            preset: settings.preset.parse().unwrap_or_default(),
+            settings,
             branding: branding::discover(),
             logo: None,
-            invisible: false,
-            placement: None,
-            drag: None,
-            placing_hint: false,
-            selected_sig: None,
-            sidebar_scroll: None,
+            unlocked: HashMap::new(),
+            sign_dialog: None,
             keygen: None,
-            status: "Open a PDF to begin.".into(),
+            properties: false,
+            sig_properties: None,
+            about: false,
+            shortcuts: false,
+            toast: None,
+            status: String::new(),
+            last_title: String::new(),
+            applied_dark: None,
         };
-        #[cfg(feature = "screenshots")]
-        let restore = app.scenario.is_none();
-        #[cfg(not(feature = "screenshots"))]
-        let restore = true;
-        let settings: Option<Settings> = if restore {
-            cc.storage
-                .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
-        } else {
-            None
-        };
-        app.apply_settings(settings.unwrap_or_default());
-        if let Some(p) = initial {
+        let logo = app
+            .settings
+            .logo_path
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(|| app.branding.first().map(|b| b.path.clone()));
+        if let Some(p) = logo {
+            app.set_logo(p, false);
+        }
+        for p in initial {
             app.open_path(p);
         }
         app
     }
 
-    fn apply_settings(&mut self, s: Settings) {
-        self.name = s.name;
-        self.email = s.email;
-        self.mobile = s.mobile;
-        self.reason = s.reason;
-        self.location = s.location;
-        self.preset = s.preset.parse().unwrap_or_default();
-        // The last logo if it still exists, otherwise the first branding logo.
-        let logo = s
-            .logo_path
-            .filter(|p| p.is_file())
-            .or_else(|| self.branding.first().map(|b| b.path.clone()));
-        if let Some(p) = logo {
-            self.set_logo(p, false);
+    // ------------------------------------------------------------ messages
+
+    pub(crate) fn show_error(&mut self, title: impl Into<String>, message: impl Into<String>) {
+        self.error = Some(ErrorPopup {
+            title: title.into(),
+            message: message.into(),
+        });
+    }
+
+    pub(crate) fn notify(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        let t = text.into();
+        self.status = t.clone();
+        self.toast = Some((t, ctx.input(|i| i.time)));
+    }
+
+    // ------------------------------------------------------------ tabs
+
+    pub(crate) fn tab(&self) -> Option<&DocTab> {
+        self.active.and_then(|i| self.tabs.get(i))
+    }
+
+    pub(crate) fn tab_mut(&mut self) -> Option<&mut DocTab> {
+        self.active.and_then(|i| self.tabs.get_mut(i))
+    }
+
+    pub(crate) fn tab_index_by_id(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    pub(crate) fn open_dialog(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Open PDF")
+            .add_filter("PDF", &["pdf"])
+            .pick_files();
+        for p in picked.unwrap_or_default() {
+            self.open_path(p);
         }
-        if let Some(p) = s.p12_path.filter(|p| p.is_file()) {
-            if let Ok(bytes) = std::fs::read(&p) {
-                self.p12_path = Some(p);
-                self.p12_bytes = Some(bytes);
+    }
+
+    pub(crate) fn open_path(&mut self, path: PathBuf) {
+        // Switch to an already open tab.
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.doc.path == path && !t.doc.read_only)
+        {
+            self.active = Some(i);
+            return;
+        }
+        let Ok(pdfium) = self.pdfium else {
+            self.show_error(
+                "PDFium library not found",
+                "Load the PDFium library before opening documents (File > Locate PDFium).",
+            );
+            return;
+        };
+        match Document::open(pdfium, path.clone()) {
+            Ok(doc) => {
+                let start = self
+                    .settings
+                    .recent
+                    .iter()
+                    .find(|r| r.path == path)
+                    .map(|r| r.page)
+                    .unwrap_or(0);
+                if let Err(reason) = &doc.signable {
+                    self.status = format!("Read-only: {reason}");
+                }
+                let pages = doc.page_count();
+                self.add_tab(doc, start);
+                self.remember_recent(&path, start, pages);
+            }
+            Err(e) => self.show_error(e.title, e.message),
+        }
+    }
+
+    pub(crate) fn add_tab(&mut self, doc: Document, start_page: usize) {
+        let mut tab = DocTab::new(self.next_id, doc, start_page);
+        self.next_id += 1;
+        if self.settings.nav_default {
+            tab.nav = Some(if tab.doc.signature_count() > 0 {
+                Nav::Signatures
+            } else {
+                Nav::Pages
+            });
+        }
+        self.tabs.push(tab);
+        self.active = Some(self.tabs.len() - 1);
+    }
+
+    fn remember_recent(&mut self, path: &Path, page: usize, pages: usize) {
+        self.settings.recent.retain(|r| r.path != path);
+        self.settings.recent.insert(
+            0,
+            RecentFile {
+                path: path.to_path_buf(),
+                opened: now_secs(),
+                page,
+                pages,
+            },
+        );
+        self.settings.recent.truncate(15);
+    }
+
+    fn update_reading_positions(&mut self) {
+        for t in &self.tabs {
+            if t.doc.read_only {
+                continue;
+            }
+            if let Some(r) = self
+                .settings
+                .recent
+                .iter_mut()
+                .find(|r| r.path == t.doc.path)
+            {
+                r.page = t.current_page;
+                r.pages = t.doc.page_count();
             }
         }
     }
 
-    fn settings(&self) -> Settings {
-        Settings {
-            name: self.name.clone(),
-            email: self.email.clone(),
-            mobile: self.mobile.clone(),
-            reason: self.reason.clone(),
-            location: self.location.clone(),
-            preset: self.preset.id().into(),
-            logo_path: self.logo.as_ref().map(|l| l.path.clone()),
-            p12_path: self.p12_path.clone(),
+    pub(crate) fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
         }
+        self.update_reading_positions();
+        if self
+            .sign_dialog
+            .as_ref()
+            .is_some_and(|d| d.tab_id == self.tabs[i].id)
+        {
+            self.sign_dialog = None;
+        }
+        self.tabs.remove(i);
+        self.active = if self.tabs.is_empty() {
+            None
+        } else {
+            Some(match self.active {
+                Some(a) if a > i => a - 1,
+                Some(a) => a.min(self.tabs.len() - 1),
+                None => self.tabs.len() - 1,
+            })
+        };
+        self.properties = false;
+        self.sig_properties = None;
     }
+
+    // ------------------------------------------------------------ logos
 
     /// Load a logo image. Errors are shown in a dialog when `report` is set.
     pub(crate) fn set_logo(&mut self, path: PathBuf, report: bool) -> bool {
@@ -248,6 +400,7 @@ impl SignerApp {
                     .find(|b| b.path == path)
                     .map(|b| b.name.clone())
                     .unwrap_or_else(|| branding::display_name(&path));
+                self.settings.logo_path = Some(path.clone());
                 self.logo = Some(LoadedLogo {
                     label,
                     path,
@@ -271,20 +424,7 @@ impl SignerApp {
         }
     }
 
-    fn choose_logo_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
-            .set_title("Choose a logo")
-            .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"])
-            .pick_file();
-        if let Some(p) = picked {
-            if self.set_logo(p, true) && !self.preset.needs_logo() {
-                self.preset = AppearancePreset::LogoSide;
-            }
-        }
-    }
-
-    /// Texture of the current logo for on-screen previews (created on first use).
-    fn logo_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+    pub(crate) fn logo_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
         let logo = self.logo.as_mut()?;
         if logo.texture.is_none() {
             let img = egui::ColorImage::from_rgba_unmultiplied(
@@ -296,85 +436,204 @@ impl SignerApp {
         logo.texture.as_ref().map(|t| t.id())
     }
 
-    fn appearance_text(&self, date_iso: String) -> appearance::AppearanceText {
-        appearance::AppearanceText {
-            signer_cn: self
-                .identity
-                .as_ref()
-                .map(|i| i.common_name.clone())
-                .unwrap_or_else(|| "Your Name".into()),
+    /// The appearance text for previews and signing.
+    pub(crate) fn appearance_text(
+        &self,
+        cn: Option<&str>,
+        date_iso: String,
+    ) -> signer_core::AppearanceText {
+        signer_core::AppearanceText {
+            signer_cn: cn.map(str::to_string).unwrap_or_else(|| "Your Name".into()),
             date_iso,
-            name: Some(self.name.clone()),
-            email: Some(self.email.clone()),
-            mobile: Some(self.mobile.clone()),
-            reason: Some(self.reason.clone()),
-            location: Some(self.location.clone()),
+            name: Some(self.settings.name.clone()),
+            email: Some(self.settings.email.clone()),
+            mobile: Some(self.settings.mobile.clone()),
+            reason: Some(self.settings.reason.clone()),
+            location: Some(self.settings.location.clone()),
         }
     }
 
-    // ---------------------------------------------------------------- actions
-
-    pub(crate) fn show_error(&mut self, title: impl Into<String>, message: impl Into<String>) {
-        self.error = Some(ErrorPopup {
-            title: title.into(),
-            message: message.into(),
-        });
+    /// Name of the digital ID that would sign now.
+    pub(crate) fn current_signer(&self) -> Option<String> {
+        let path = self.settings.last_id.as_ref()?;
+        self.unlocked
+            .get(path)
+            .map(|i| i.common_name.clone())
+            .or_else(|| {
+                self.settings
+                    .digital_ids
+                    .iter()
+                    .find(|d| &d.path == path)
+                    .and_then(|d| d.cn.clone())
+            })
     }
 
-    fn open_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new()
-            .set_title("Open PDF")
-            .add_filter("PDF", &["pdf"])
-            .pick_file()
-        {
-            self.open_path(p);
+    // ------------------------------------------------------------ actions
+
+    pub(crate) fn start_signing(&mut self, ctx: &egui::Context, invisible: bool) {
+        if self.active.is_none() {
+            // From Home: open a document first.
+            self.open_dialog();
+            if self.active.is_none() {
+                return;
+            }
         }
-    }
-
-    pub(crate) fn open_path(&mut self, path: PathBuf) {
-        let Ok(pdfium) = self.pdfium else {
-            self.show_error(
-                "PDFium library not found",
-                "Load the PDFium library before opening documents.",
+        let Some(tab) = self.tab_mut() else { return };
+        if let Err(reason) = &tab.doc.signable {
+            let reason = reason.clone();
+            return self.show_error("This PDF cannot be signed", reason);
+        }
+        if tab.doc.is_locked() {
+            return self.show_error(
+                "Document is locked",
+                "This document was certified with \"no changes allowed\". Adding a signature would invalidate the certification.",
             );
+        }
+        if invisible {
+            tab.placing = false;
+            tab.pending = None;
+            let id = tab.id;
+            self.sign_dialog = Some(SignDialog::new(self, id, None));
+        } else {
+            tab.placing = true;
+            tab.tool = Tool::Select;
+            self.notify(ctx, "Drag a rectangle where the signature should appear.");
+        }
+    }
+
+    fn export_text(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tab_mut() else { return };
+        let stem = tab
+            .doc
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some(out) = rfd::FileDialog::new()
+            .add_filter("Text", &["txt"])
+            .set_file_name(format!("{stem}.txt"))
+            .save_file()
+        else {
             return;
         };
-        match Document::open(pdfium, path) {
-            Ok(doc) => self.install_document(doc, None),
+        let text = tab.doc.all_text();
+        match std::fs::write(&out, text) {
+            Ok(()) => self.notify(ctx, format!("Exported text to {}", file_label(&out))),
+            Err(e) => self.show_error("Could not export text", e.to_string()),
+        }
+    }
+
+    fn export_page_png(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tab() else { return };
+        let page = tab.current_page;
+        let stem = tab
+            .doc
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some(out) = rfd::FileDialog::new()
+            .add_filter("PNG image", &["png"])
+            .set_file_name(format!("{stem}-page-{}.png", page + 1))
+            .save_file()
+        else {
+            return;
+        };
+        let result = self.tab().map(|t| t.doc.export_png(page, 200.0, &out));
+        match result {
+            Some(Ok(())) => self.notify(
+                ctx,
+                format!("Exported page {} to {}", page + 1, file_label(&out)),
+            ),
+            Some(Err(e)) => self.show_error("Could not export the page", e),
+            None => {}
+        }
+    }
+
+    fn save_copy(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tab() else { return };
+        let name = tab.doc.file_name();
+        let bytes = tab.doc.bytes.clone();
+        let Some(out) = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_file_name(name)
+            .save_file()
+        else {
+            return;
+        };
+        match write_atomic(&out, &bytes) {
+            Ok(()) => self.notify(ctx, format!("Saved a copy as {}", file_label(&out))),
+            Err(e) => self.show_error("Could not save", e.to_string()),
+        }
+    }
+
+    pub(crate) fn reverify(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tab_mut() else { return };
+        let bytes = tab.doc.bytes.clone();
+        tab.doc.report = match guarded(|| signer_core::verify_pdf(&bytes)) {
+            Ok(Ok(r)) => Ok(r),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(p) => Err(p),
+        };
+        let n = tab.doc.signature_count();
+        tab.nav = Some(Nav::Signatures);
+        self.notify(ctx, format!("Validated {n} signature(s)."));
+    }
+
+    pub(crate) fn view_revision(&mut self, index: usize) {
+        let Ok(pdfium) = self.pdfium else { return };
+        let Some(tab) = self.tab() else { return };
+        let Ok(report) = &tab.doc.report else { return };
+        let Some(sig) = report.signatures.get(index) else {
+            return;
+        };
+        let end = sig.revision_end.min(tab.doc.bytes.len());
+        let bytes = tab.doc.bytes[..end].to_vec();
+        let title = format!(
+            "{} (signed version, rev. {})",
+            tab.doc.file_name(),
+            index + 1
+        );
+        let path = tab.doc.path.clone();
+        let page = tab.current_page;
+        match Document::from_bytes(pdfium, path, bytes, Some(title), true) {
+            Ok(doc) => {
+                self.add_tab(doc, page);
+                if let Some(t) = self.tab_mut() {
+                    t.nav = Some(Nav::Signatures);
+                }
+            }
             Err(e) => self.show_error(e.title, e.message),
         }
     }
 
-    fn install_document(&mut self, doc: Document, message: Option<String>) {
-        self.status = message.unwrap_or_else(|| match &doc.report {
-            Ok(r) if r.signatures.is_empty() => format!(
-                "Opened {} ({} pages, unsigned).",
-                doc.file_name(),
-                doc.page_count()
+    fn export_report(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tab() else { return };
+        let Ok(report) = &tab.doc.report else { return };
+        let html = crate::dialogs::report_html(&tab.doc.file_name(), report);
+        let stem = tab
+            .doc
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some(out) = rfd::FileDialog::new()
+            .add_filter("HTML report", &["html"])
+            .set_file_name(format!("{stem}-verification.html"))
+            .save_file()
+        else {
+            return;
+        };
+        match std::fs::write(&out, html) {
+            Ok(()) => self.notify(
+                ctx,
+                format!("Saved verification report {}", file_label(&out)),
             ),
-            Ok(r) => format!(
-                "Opened {} ({} pages, {} signature(s)).",
-                doc.file_name(),
-                doc.page_count(),
-                r.signatures.len()
-            ),
-            Err(_) => format!("Opened {}.", doc.file_name()),
-        });
-        if let Err(reason) = &doc.signable {
-            self.error = Some(ErrorPopup {
-                title: "This PDF cannot be signed".into(),
-                message: reason.clone(),
-            });
+            Err(e) => self.show_error("Could not save the report", e.to_string()),
         }
-        self.doc = Some(doc);
-        self.placement = None;
-        self.drag = None;
-        self.selected_sig = None;
-        self.fit_width = true;
-        self.scroll_to = Some(0.0);
     }
 
-    fn locate_pdfium(&mut self) {
+    pub(crate) fn locate_pdfium(&mut self) {
         let lib = pdfium_loader::library_file_name();
         if let Some(p) = rfd::FileDialog::new()
             .set_title(format!("Locate {lib}"))
@@ -391,1313 +650,911 @@ impl SignerApp {
         }
     }
 
-    fn load_p12_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
-            .set_title("Choose signing certificate")
-            .add_filter("PKCS#12 certificate", &["p12", "pfx"])
-            .pick_file();
-        if let Some(p) = picked {
-            match std::fs::read(&p) {
-                Ok(bytes) => {
-                    self.p12_path = Some(p);
-                    self.p12_bytes = Some(bytes);
-                    self.identity = None;
-                    if !self.password.is_empty() {
-                        self.unlock(false);
-                    }
-                }
-                Err(e) => {
-                    self.show_error("Cannot read certificate", format!("{}\n\n{e}", p.display()))
-                }
-            }
-        }
-    }
-
-    /// Try to open the PKCS#12 with the entered password. Returns success.
-    pub(crate) fn unlock(&mut self, report_errors: bool) -> bool {
-        let Some(bytes) = &self.p12_bytes else {
-            if report_errors {
-                self.show_error(
-                    "No certificate",
-                    "Load a .p12 or .pfx file first, or generate a test certificate.",
-                );
-            }
-            return false;
-        };
-        let result = guarded(|| SigningIdentity::from_p12_bytes(bytes, &self.password));
-        match result {
-            Ok(Ok(id)) => {
-                self.status = format!("Certificate unlocked: {}.", id.common_name);
-                self.identity = Some(id);
-                true
-            }
-            Ok(Err(SignerError::BadPassword)) => {
-                self.identity = None;
-                self.status = "Certificate locked: incorrect password.".into();
-                if report_errors {
-                    self.show_error(
-                        "Incorrect password",
-                        "The password does not open this certificate file. Check the password and try again.",
-                    );
-                }
-                false
-            }
-            Ok(Err(e)) => {
-                self.identity = None;
-                if report_errors {
-                    self.show_error("Certificate problem", e.to_string());
-                }
-                false
-            }
-            Err(p) => {
-                self.identity = None;
-                if report_errors {
-                    self.show_error("Certificate problem", p);
-                }
-                false
-            }
-        }
-    }
-
-    fn sign_and_save(&mut self) {
-        if self.identity.is_none() && !self.unlock(true) {
-            return;
-        }
-        let Some(doc) = &self.doc else { return };
-        if let Err(reason) = &doc.signable {
-            let reason = reason.clone();
-            self.show_error("This PDF cannot be signed", reason);
-            return;
-        }
-        let (page, rect) = match (self.invisible, self.placement) {
-            (true, _) => (0, None),
-            (false, Some(p)) => (
-                p.page,
-                Some(SignatureRect {
-                    x: p.rect[0],
-                    y: p.rect[1],
-                    width: p.rect[2] - p.rect[0],
-                    height: p.rect[3] - p.rect[1],
-                }),
-            ),
-            (false, None) => {
-                self.placing_hint = true;
-                self.show_error(
-                    "Place the signature",
-                    "Drag a rectangle on a page to choose where the signature appears, or tick \"Invisible signature\".",
-                );
-                return;
-            }
-        };
-        let stem = doc
-            .path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document".into());
-        let dir = doc.path.parent().map(Path::to_path_buf);
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Save signed PDF")
-            .add_filter("PDF", &["pdf"])
-            .set_file_name(format!("{}-signed.pdf", stem.trim_end_matches("-signed")));
-        if let Some(d) = dir {
-            dialog = dialog.set_directory(d);
-        }
-        let Some(out_path) = dialog.save_file() else {
-            return;
-        };
-        self.sign_to(out_path, page, rect);
-    }
-
-    /// Sign the open document, write it to `out_path` and reload it in the viewer.
-    pub(crate) fn sign_to(&mut self, out_path: PathBuf, page: usize, rect: Option<SignatureRect>) {
-        let Some(doc) = &self.doc else { return };
-        let req = SignRequest {
-            page: page as u32,
-            rect,
-            reason: Some(self.reason.clone()),
-            location: Some(self.location.clone()),
-            contact_info: None,
-            name: Some(self.name.clone()),
-            email: Some(self.email.clone()),
-            mobile: Some(self.mobile.clone()),
-            preset: self.preset,
-            logo: self.logo.as_ref().map(|l| l.image.clone()),
-            certify: CertifyMode::Auto,
-            field_name: None,
-            signing_time: None,
-        };
-        if rect.is_some() && self.preset.needs_logo() && self.logo.is_none() {
-            return self.show_error(
-                "Choose a logo",
-                format!(
-                    "The \"{}\" style shows a logo. Choose an image under Appearance, or pick another style.",
-                    self.preset.label()
-                ),
-            );
-        }
-        let identity = self.identity.as_ref().expect("unlocked above");
-        let bytes = &doc.bytes;
-        let outcome = match guarded(|| sign_pdf(bytes, identity, &req)) {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => return self.show_error("Signing failed", e.to_string()),
-            Err(p) => return self.show_error("Signing failed", p),
-        };
-        if let Err(e) = write_atomic(&out_path, &outcome.pdf) {
-            return self.show_error(
-                "Could not save the signed PDF",
-                format!("{}\n\n{e}", out_path.display()),
-            );
-        }
-        let kind = if outcome.certified {
-            "Certified (DocMDP P=2)"
-        } else {
-            "Approval signature added"
-        };
-        let pdfium = *self
-            .pdfium
-            .as_ref()
-            .expect("a document is open, so PDFium is loaded");
-        match Document::from_bytes(pdfium, out_path.clone(), outcome.pdf) {
-            Ok(new_doc) => {
-                let msg = format!(
-                    "{kind}: saved {}.",
-                    out_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                );
-                self.install_document(new_doc, Some(msg));
-                self.selected_sig = self
-                    .doc
-                    .as_ref()
-                    .map(|d| d.signature_count().saturating_sub(1));
-            }
-            Err(e) => self.show_error(e.title, e.message),
-        }
-    }
-
-    fn start_keygen(&mut self) {
-        let Some(form) = &mut self.keygen else { return };
-        form.error = None;
-        if form.cn.trim().is_empty() {
-            form.error = Some("Enter a name (common name) for the certificate.".into());
-            return;
-        }
-        if form.password.is_empty() {
-            form.error = Some("Choose a password to protect the .p12 file.".into());
-            return;
-        }
-        if form.password != form.confirm {
-            form.error = Some("The passwords do not match.".into());
-            return;
-        }
-        if !form.country.trim().is_empty() && form.country.trim().len() != 2 {
-            form.error = Some("Country must be a two-letter code such as DE or US.".into());
-            return;
-        }
-        let opts = KeygenOptions {
-            common_name: form.cn.trim().into(),
-            organization: Some(form.org.clone()),
-            organizational_unit: None,
-            country: Some(form.country.trim().to_uppercase()),
-            email: Some(form.email.trim().into()),
-            valid_days: form.days.max(1),
-            algorithm: form.algorithm,
-        };
-        let password = form.password.clone();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let r = guarded(|| signer_core::generate_self_signed_p12(&opts, &password))
-                .and_then(|r| r.map_err(|e| e.to_string()));
-            let _ = tx.send(r);
-        });
-        form.working = Some(rx);
-    }
-
-    fn finish_keygen(&mut self, p12: Vec<u8>) {
-        let Some(form) = self.keygen.take() else {
-            return;
-        };
-        let file_name = format!("{}.p12", sanitize_file_name(&form.cn));
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Save test certificate")
-            .add_filter("PKCS#12 certificate", &["p12", "pfx"])
-            .set_file_name(file_name)
-            .save_file()
-        else {
-            // Keep the form so the user can save again.
-            self.keygen = Some(KeygenForm {
-                working: None,
-                ..form
-            });
-            return;
-        };
-        if let Err(e) = std::fs::write(&path, &p12) {
-            self.keygen = Some(KeygenForm {
-                working: None,
-                ..form
-            });
-            return self.show_error(
-                "Could not save certificate",
-                format!("{}\n\n{e}", path.display()),
-            );
-        }
-        self.p12_path = Some(path.clone());
-        self.p12_bytes = Some(p12);
-        self.password = form.password;
-        if self.unlock(true) {
-            self.status = format!(
-                "Generated and loaded test certificate {}.",
-                path.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            );
-        }
-    }
-
-    // ---------------------------------------------------------------- UI
+    // ------------------------------------------------------------ input
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let (open, zin, zout, fit, dropped) = ctx.input(|i| {
-            let cmd = i.modifiers.command;
-            (
-                cmd && i.key_pressed(Key::O),
-                cmd && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
-                cmd && i.key_pressed(Key::Minus),
-                cmd && i.key_pressed(Key::Num0),
-                i.raw
-                    .dropped_files
-                    .first()
-                    .map(|f| f.path().to_path_buf())
-                    .filter(|p| !p.as_os_str().is_empty()),
-            )
-        });
+        let take = |sc: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(sc));
+        let open = take(&SC_OPEN);
+        let close = take(&SC_CLOSE);
+        let find = take(&SC_FIND);
+        let sign = take(&SC_SIGN);
+        let props = take(&SC_PROPS);
+        let zin = take(&SC_ZOOM_IN) | take(&SC_ZOOM_IN2);
+        let zout = take(&SC_ZOOM_OUT);
+        let fitw = take(&SC_FIT_W);
+        let actual = take(&SC_ACTUAL);
+        let fitp = take(&SC_FIT_P);
+        let next_tab = take(&SC_NEXT_TAB);
+        let text_focus = ctx.memory(|m| m.focused().is_some());
+        let select_all = !text_focus && take(&SC_SELECT_ALL);
+        let modal_open =
+            self.sign_dialog.is_some() || self.keygen.is_some() || self.error.is_some();
+
         if open {
             self.open_dialog();
         }
-        if zin {
-            self.step_zoom(1);
+        if next_tab && !self.tabs.is_empty() {
+            self.active = Some(self.active.map_or(0, |a| (a + 1) % self.tabs.len()));
         }
-        if zout {
-            self.step_zoom(-1);
+        if modal_open {
+            return;
         }
-        if fit {
-            self.fit_width = true;
+        if close {
+            if let Some(i) = self.active {
+                self.close_tab(i);
+            }
         }
-        if let Some(p) = dropped {
-            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-                self.open_path(p);
-            } else if p
+        if sign {
+            self.start_signing(ctx, false);
+        }
+        if props && self.active.is_some() {
+            self.properties = true;
+        }
+        if let Some(tab) = self.tab_mut() {
+            if find {
+                tab.search.open = true;
+                tab.search.focus = true;
+            }
+            if zin {
+                tab.step_zoom(1);
+            }
+            if zout {
+                tab.step_zoom(-1);
+            }
+            if fitw {
+                tab.set_fit(Fit::Width);
+            }
+            if fitp {
+                tab.set_fit(Fit::Page);
+            }
+            if actual {
+                tab.set_zoom(1.0);
+            }
+            if select_all {
+                tab.select_all_on_page();
+            }
+            tab.handle_keys(ctx);
+        }
+        // Files dropped onto the window
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        for p in dropped {
+            let ext = p
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("p12") || e.eq_ignore_ascii_case("pfx"))
-            {
-                if let Ok(b) = std::fs::read(&p) {
-                    self.p12_path = Some(p);
-                    self.p12_bytes = Some(b);
-                    self.identity = None;
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            match ext.as_deref() {
+                Some("pdf") => self.open_path(p),
+                Some("p12" | "pfx") => self.add_digital_id(p),
+                Some("png" | "jpg" | "jpeg" | "tif" | "tiff") if self.set_logo(p.clone(), true) => {
+                    self.notify(ctx, "Logo loaded for the logo styles.");
                 }
+                _ => {}
             }
         }
     }
 
-    fn step_zoom(&mut self, dir: i32) {
-        self.fit_width = false;
-        let cur = self.zoom;
-        self.zoom = if dir > 0 {
-            ZOOM_STEPS
-                .iter()
-                .copied()
-                .find(|z| *z > cur + 0.001)
-                .unwrap_or(*ZOOM_STEPS.last().unwrap())
-        } else {
-            ZOOM_STEPS
-                .iter()
-                .rev()
-                .copied()
-                .find(|z| *z < cur - 0.001)
-                .unwrap_or(ZOOM_STEPS[0])
-        };
-    }
+    // ------------------------------------------------------------ chrome
 
-    fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if ui
-                .button(RichText::new("Open PDF...").strong())
-                .on_hover_text("Ctrl/Cmd + O")
-                .clicked()
-            {
-                self.open_dialog();
-            }
-            if self.pdfium.is_err() && ui.button("Locate PDFium...").clicked() {
-                self.locate_pdfium();
-            }
-            if let Some(doc) = &self.doc {
-                ui.separator();
-                ui.label(RichText::new(doc.file_name()).strong());
-                ui.label(
-                    RichText::new(format!("{} page(s)", doc.page_count())).color(theme::MUTED),
-                );
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.doc.is_none() {
-                    return;
-                }
-                if ui.selectable_label(self.fit_width, "Fit width").clicked() {
-                    self.fit_width = true;
-                }
-                if ui.button("+").on_hover_text("Zoom in").clicked() {
-                    self.step_zoom(1);
-                }
-                ui.label(RichText::new(format!("{:>3.0}%", self.zoom * 100.0)).monospace());
-                if ui.button("-").on_hover_text("Zoom out").clicked() {
-                    self.step_zoom(-1);
-                }
-            });
-        });
-    }
-
-    fn sidebar(&mut self, ui: &mut Ui) {
-        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        if let Some(y) = self.sidebar_scroll.take() {
-            area = area.vertical_scroll_offset(y);
-        }
-        area.show(ui, |ui| {
-            ui.add_space(6.0);
-            self.signatures_section(ui);
-            ui.add_space(14.0);
-            self.sign_section(ui);
-            ui.add_space(10.0);
-        });
-    }
-
-    fn signatures_section(&mut self, ui: &mut Ui) {
-        theme::section_header(ui, "Signatures");
-        let Some(doc) = &self.doc else {
-            ui.label(RichText::new("No document open.").color(theme::MUTED));
-            return;
-        };
-        let mut jump_to: Option<(usize, usize)> = None;
-        match &doc.report {
-            Err(e) => {
-                theme::banner(ui, theme::WARN, "Signatures could not be verified", e);
-            }
-            Ok(r) if r.signatures.is_empty() => {
-                theme::banner(
-                    ui,
-                    theme::MUTED,
-                    "Unsigned document",
-                    "This PDF has no digital signatures yet.",
-                );
-            }
-            Ok(r) => {
-                let bad = r
-                    .signatures
-                    .iter()
-                    .filter(|s| s.status != SignatureStatus::Valid)
-                    .count();
-                if bad == 0 {
-                    let detail = match r.docmdp_permission {
-                        Some(p) => format!(
-                            "Certified, DocMDP P={p}: {}.",
-                            signer_core::verify::docmdp_label(p)
-                        ),
-                        None => "No changes since signing that invalidate a signature.".into(),
-                    };
-                    theme::banner(
-                        ui,
-                        theme::OK,
-                        &format!("All {} signature(s) valid", r.signatures.len()),
-                        &detail,
-                    );
-                } else {
-                    theme::banner(
-                        ui,
-                        theme::BAD,
-                        &format!("{bad} of {} signature(s) not valid", r.signatures.len()),
-                        "The document was modified after signing or a signature is damaged.",
-                    );
-                }
-                ui.add_space(6.0);
-                for (i, s) in r.signatures.iter().enumerate() {
-                    let selected = self.selected_sig == Some(i);
-                    if signature_card(ui, i, s, selected) {
-                        self.selected_sig = if selected { None } else { Some(i) };
-                        if let Some(p) = s.page {
-                            if s.rect.is_some() {
-                                jump_to = Some((i, p as usize));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((_, page)) = jump_to {
-            self.scroll_to = Some(self.page_offset(page));
-        }
-        ui.add_space(6.0);
-        let can_add = doc.signable.is_ok() && !doc.is_locked();
-        let resp = ui.add_enabled(
-            can_add,
-            egui::Button::new("Add new signature").min_size(vec2(ui.available_width(), 28.0)),
-        );
-        if resp.clicked() {
-            self.placing_hint = true;
-            self.invisible = false;
-            self.status = "Drag a rectangle on any page to place the new signature.".into();
-        }
-        if doc.is_locked() {
-            ui.label(
-                RichText::new(
-                    "Certified with \"no changes allowed\": no further signatures can be added.",
-                )
-                .color(theme::BAD)
-                .small(),
-            );
-        }
-    }
-
-    fn sign_section(&mut self, ui: &mut Ui) {
-        theme::section_header(ui, "Sign Document");
-        let has_doc = self.doc.is_some();
-
-        // Certificate
-        ui.label(
-            RichText::new("Signing certificate")
-                .color(theme::MUTED)
-                .small(),
-        );
-        ui.horizontal(|ui| {
-            if ui.button("Load .p12 / .pfx...").clicked() {
-                self.load_p12_dialog();
-            }
-            if ui.button("Generate Test Cert...").clicked() {
-                self.keygen = Some(KeygenForm::default());
-            }
-        });
-        if let Some(p) = &self.p12_path {
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            ui.label(RichText::new(name).monospace().small())
-                .on_hover_text(p.display().to_string());
-        }
-        ui.add_space(4.0);
-        ui.label(RichText::new("Password").color(theme::MUTED).small());
-        let mut unlock_now = false;
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - 72.0;
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.password)
-                    .password(true)
-                    .desired_width(w)
-                    .hint_text("Certificate password"),
-            );
-            if resp.changed() {
-                self.identity = None;
-            }
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                unlock_now = true;
-            }
-            if ui
-                .add_enabled(self.p12_bytes.is_some(), egui::Button::new("Unlock"))
-                .clicked()
-            {
-                unlock_now = true;
-            }
-        });
-        if unlock_now {
-            self.unlock(true);
-        }
-        match &self.identity {
-            Some(id) => {
-                let mut text = format!("Signer: {}", id.common_name);
-                if let Some(o) = &id.organization {
-                    text.push_str(&format!(", {o}"));
-                }
-                ui.label(RichText::new(text).color(theme::OK).strong());
-                ui.label(
-                    RichText::new(format!("Certificate valid until {}", id.not_after))
-                        .color(theme::MUTED)
-                        .small(),
-                );
-            }
-            None if self.p12_bytes.is_some() => {
-                ui.label(
-                    RichText::new("Enter the password and press Unlock.")
-                        .color(theme::MUTED)
-                        .small(),
-                );
-            }
-            None => {}
-        }
-
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Shown in the signature box. Leave a field empty to omit it.")
-                .color(theme::MUTED)
-                .small(),
-        );
-        ui.add_space(2.0);
-        for (label, value, hint) in [
-            ("Name", &mut self.name, "defaults to the certificate name"),
-            ("Email", &mut self.email, "e.g. jane.doe@example.com"),
-            ("Mobile", &mut self.mobile, "e.g. +49 30 1234 5678"),
-            ("Reason", &mut self.reason, "e.g. I approve this document"),
-            ("Location", &mut self.location, "e.g. Berlin, Germany"),
-        ] {
-            ui.label(RichText::new(label).color(theme::MUTED).small());
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .hint_text(hint)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(2.0);
-        }
-
-        ui.add_space(8.0);
-        self.appearance_picker(ui);
-
-        ui.add_space(8.0);
-        ui.label(RichText::new("Placement").color(theme::MUTED).small());
-        ui.checkbox(
-            &mut self.invisible,
-            "Invisible signature (no box on the page)",
-        );
-        if !self.invisible {
-            match self.placement {
-                Some(p) => {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Page {}  x {:.1}  y {:.1}  {:.0} x {:.0} pt",
-                                p.page + 1,
-                                p.rect[0],
-                                p.rect[1],
-                                p.rect[2] - p.rect[0],
-                                p.rect[3] - p.rect[1]
-                            ))
-                            .monospace()
-                            .small(),
-                        );
-                        if ui.small_button("Clear").clicked() {
-                            self.placement = None;
-                        }
-                    });
-                }
-                None => {
-                    ui.label(
-                        RichText::new("Drag a rectangle on any page to place the signature.")
-                            .color(theme::ACCENT)
-                            .small(),
-                    );
-                }
-            }
-        }
-
-        // Signature type
-        if let Some(doc) = &self.doc {
-            ui.add_space(6.0);
-            let (text, color) = match &doc.report {
-                _ if doc.is_locked() => ("The document is locked by its certification; signing is disabled.".to_string(), theme::BAD),
-                Ok(r) if r.signatures.is_empty() => (
-                    "First signature: this will certify the document with DocMDP P=2. Afterwards only form filling and further signatures are allowed.".to_string(),
-                    theme::MUTED,
-                ),
-                Ok(_) => ("The document is already signed: an approval signature will be appended as a new revision.".to_string(), theme::MUTED),
-                Err(_) => ("A new signature will be appended as an incremental update.".to_string(), theme::MUTED),
-            };
-            ui.label(RichText::new(text).color(color).small());
-        }
-
-        ui.add_space(10.0);
-        let ready = has_doc
-            && self.p12_bytes.is_some()
-            && (self.invisible || self.placement.is_some())
-            && self
-                .doc
-                .as_ref()
-                .is_some_and(|d| d.signable.is_ok() && !d.is_locked());
-        let button = egui::Button::new(
-            RichText::new("Sign & Save PDF")
-                .strong()
-                .color(Color32::WHITE)
-                .size(15.0),
-        )
-        .fill(if ready {
-            theme::ACCENT
-        } else {
-            theme::ACCENT.gamma_multiply(0.45)
-        })
-        .min_size(vec2(ui.available_width(), 36.0));
-        let resp = ui.add_enabled(has_doc, button);
-        if resp.clicked() {
-            if self.p12_bytes.is_none() {
-                self.show_error(
-                    "No certificate",
-                    "Load a .p12 or .pfx file first, or use \"Generate Test Cert\" to create one.",
-                );
-            } else {
-                self.sign_and_save();
-            }
-        }
-        if !has_doc {
-            ui.label(
-                RichText::new("Open a PDF to sign it.")
-                    .color(theme::MUTED)
-                    .small(),
-            );
-        }
-    }
-
-    fn appearance_picker(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Appearance").color(theme::MUTED).small());
+    fn menu_bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let logo_tex = self.logo_texture(&ctx);
-        let logo_aspect = self.logo.as_ref().map(|l| l.image.aspect());
-        let sample = appearance::AppearanceText {
-            signer_cn: "Your Name".into(),
-            date_iso: "2026-01-01T12:00:00.000Z".into(),
-            reason: Some("Approved".into()),
-            ..Default::default()
-        };
-        let cols = 3;
-        let gap = 6.0;
-        let tile_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
-        let tile_h = (tile_w * 0.62).round();
-        let mut clicked = None;
-        for row in AppearancePreset::ALL.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for &preset in row {
-                    let (rect, resp) =
-                        ui.allocate_exact_size(vec2(tile_w, tile_h + 16.0), Sense::click());
-                    let selected = self.preset == preset;
-                    let tile = Rect::from_min_size(rect.min, vec2(tile_w, tile_h));
-                    let painter = ui.painter_at(rect);
-                    painter.rect_filled(
-                        tile,
-                        CornerRadius::same(5),
-                        theme::CANVAS.gamma_multiply(0.6),
-                    );
-                    // Draw a 150 x 60 pt box scaled into the tile.
-                    let (bw, bh) = (150.0f64, 60.0f64);
-                    let scale = ((tile_w - 10.0) / bw as f32).min((tile_h - 10.0) / bh as f32);
-                    let inner = Rect::from_center_size(
-                        tile.center(),
-                        vec2(bw as f32 * scale, bh as f32 * scale),
-                    );
-                    let aspect = if preset.needs_logo() {
-                        logo_aspect.or(Some(2.4))
-                    } else {
-                        None
-                    };
-                    let shapes = appearance::compose(bw, bh, &sample, preset, aspect);
-                    paint_shapes(&painter, inner, bh, scale, &shapes, logo_tex);
-                    let stroke = if selected {
-                        Stroke::new(2.0, theme::ACCENT)
-                    } else if resp.hovered() {
-                        Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.5))
-                    } else {
-                        Stroke::new(1.0, theme::BORDER)
-                    };
-                    painter.rect_stroke(tile, CornerRadius::same(5), stroke, StrokeKind::Inside);
-                    painter.text(
-                        Pos2::new(tile.center().x, tile.max.y + 9.0),
-                        Align2::CENTER_CENTER,
-                        preset.label(),
-                        FontId::proportional(11.0),
-                        if selected {
-                            theme::ACCENT
-                        } else {
-                            theme::MUTED
-                        },
-                    );
-                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        clicked = Some(preset);
-                    }
-                }
-            });
-            ui.add_space(4.0);
-        }
-        if let Some(p) = clicked {
-            self.preset = p;
-        }
-
-        // Logo selection
-        let mut choose = false;
-        let mut pick: Option<PathBuf> = None;
-        let mut clear = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Logo").small());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Choose image...").clicked() {
-                    choose = true;
-                }
-                let current = self
-                    .logo
-                    .as_ref()
-                    .map(|l| l.label.clone())
-                    .unwrap_or_else(|| "None".into());
-                egui::ComboBox::from_id_salt("logo-choice")
-                    .selected_text(current)
-                    .width((ui.available_width() - 4.0).max(60.0))
-                    .show_ui(ui, |ui| {
-                        for b in &self.branding {
-                            let sel = self.logo.as_ref().is_some_and(|l| l.path == b.path);
-                            if ui.selectable_label(sel, &b.name).clicked() {
-                                pick = Some(b.path.clone());
-                            }
-                        }
-                        if let Some(l) = self
-                            .logo
-                            .as_ref()
-                            .filter(|l| !self.branding.iter().any(|b| b.path == l.path))
-                        {
-                            let _ = ui.selectable_label(true, &l.label);
-                        }
-                        if self.branding.is_empty() && self.logo.is_none() {
-                            ui.label(
-                                RichText::new("No logos in the branding folder")
-                                    .color(theme::MUTED)
-                                    .small(),
-                            );
-                        }
-                        if ui.selectable_label(self.logo.is_none(), "None").clicked() {
-                            clear = true;
-                        }
-                    });
-            });
-        });
-        if clear {
-            self.logo = None;
-        }
-        if let Some(p) = pick {
-            self.set_logo(p, true);
-        }
-        if choose {
-            self.choose_logo_dialog();
-        }
-        if self.preset.needs_logo() && self.logo.is_none() {
-            ui.label(
-                RichText::new("This style needs a logo: choose an image.")
-                    .color(theme::WARN)
-                    .small(),
-            );
-        }
-    }
-
-    /// Vertical offset of a page's top edge in the scrolled content.
-    fn page_offset(&self, page: usize) -> f32 {
-        let Some(doc) = &self.doc else { return 0.0 };
-        let mut y = PAGE_MARGIN;
-        for i in 0..page.min(doc.page_count()) {
-            y += doc.display_size(i).1 * self.zoom + PAGE_GAP;
-        }
-        (y - PAGE_MARGIN).max(0.0)
-    }
-
-    fn viewer(&mut self, ui: &mut Ui) {
-        if let Err(e) = &self.pdfium {
-            let e = e.clone();
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.25);
-                ui.heading("PDFium is required to display documents");
-                ui.add_space(8.0);
-                let summary = e.split("\n\n").next().unwrap_or_default().to_string();
-                ui.label(RichText::new(summary).color(theme::MUTED));
-                ui.add_space(12.0);
-                if ui.button("Locate PDFium...").clicked() {
-                    self.locate_pdfium();
-                }
-                ui.add_space(12.0);
-                ui.allocate_ui(vec2(ui.available_width().min(640.0), 200.0), |ui| {
-                    egui::CollapsingHeader::new("Locations searched").show(ui, |ui| {
-                        for line in e.lines().filter(|l| l.trim_start().starts_with("- ")) {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(line.trim())
-                                        .monospace()
-                                        .small()
-                                        .color(theme::MUTED),
-                                )
-                                .wrap(),
-                            );
-                        }
-                    });
-                });
-            });
-            return;
-        }
-        // Appearance inputs for the live preview, gathered before borrowing the document.
-        let preview_text = self.appearance_text(chrono_now_iso());
-        let preset = self.preset;
-        let logo_tex = self.logo_texture(&ui.ctx().clone());
-        let logo_aspect = self.logo.as_ref().map(|l| l.image.aspect());
-        let Some(doc) = &mut self.doc else {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.3);
-                ui.heading(RichText::new("PDF Signer").size(28.0));
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("PAdES certificate signatures for PDF documents")
-                        .color(theme::MUTED),
-                );
-                ui.add_space(18.0);
+        let sc = |s: &KeyboardShortcut| ctx.format_shortcut(s);
+        let has_doc = self.active.is_some();
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
                 if ui
-                    .add(
-                        egui::Button::new(RichText::new("Open PDF...").size(16.0))
-                            .min_size(vec2(160.0, 36.0)),
+                    .add(egui::Button::new("Open...").shortcut_text(sc(&SC_OPEN)))
+                    .clicked()
+                {
+                    ui.close();
+                    self.open_dialog();
+                }
+                ui.menu_button("Open Recent", |ui| {
+                    if self.settings.recent.is_empty() {
+                        ui.label(RichText::new("No recent files").color(theme::p().muted));
+                    }
+                    let recent: Vec<PathBuf> = self
+                        .settings
+                        .recent
+                        .iter()
+                        .map(|r| r.path.clone())
+                        .collect();
+                    for p in recent {
+                        if ui
+                            .button(file_label(&p))
+                            .on_hover_text(p.display().to_string())
+                            .clicked()
+                        {
+                            ui.close();
+                            self.open_path(p);
+                        }
+                    }
+                });
+                ui.separator();
+                if ui
+                    .add_enabled(has_doc, egui::Button::new("Save a Copy..."))
+                    .clicked()
+                {
+                    ui.close();
+                    self.save_copy(&ctx);
+                }
+                ui.menu_button("Export", |ui| {
+                    if ui
+                        .add_enabled(has_doc, egui::Button::new("Current Page as PNG..."))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.export_page_png(&ctx);
+                    }
+                    if ui
+                        .add_enabled(has_doc, egui::Button::new("Text..."))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.export_text(&ctx);
+                    }
+                });
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        has_doc,
+                        egui::Button::new("Document Properties...").shortcut_text(sc(&SC_PROPS)),
                     )
                     .clicked()
                 {
-                    self.open_dialog();
+                    ui.close();
+                    self.properties = true;
                 }
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("or drop a PDF file onto this window")
-                        .color(theme::MUTED)
-                        .small(),
-                );
-            });
-            return;
-        };
-
-        let ctx = ui.ctx().clone();
-        let ppp = ctx.pixels_per_point();
-        let max_w = (0..doc.page_count())
-            .map(|i| doc.display_size(i).0)
-            .fold(1.0, f32::max);
-        if self.fit_width {
-            let avail = ui.available_width() - 2.0 * PAGE_MARGIN - 16.0;
-            self.zoom = (avail / max_w).clamp(0.25, 4.0);
-        }
-        let zoom = self.zoom;
-        let total_h: f32 = (0..doc.page_count())
-            .map(|i| doc.display_size(i).1 * zoom)
-            .sum::<f32>()
-            + PAGE_GAP * (doc.page_count().saturating_sub(1)) as f32
-            + 2.0 * PAGE_MARGIN;
-        let content_w = (max_w * zoom + 2.0 * PAGE_MARGIN).max(ui.available_width());
-
-        let mut area = egui::ScrollArea::both()
-            .id_salt("pages")
-            .auto_shrink([false, false])
-            .scroll_source(egui::scroll_area::ScrollSource {
-                drag: egui::scroll_area::DragScroll::Never,
-                ..egui::scroll_area::ScrollSource::ALL
-            });
-        if let Some(y) = self.scroll_to.take() {
-            area = area.vertical_scroll_offset(y);
-        }
-
-        let mut new_placement: Option<Placement> = None;
-        let mut drag = self.drag;
-        let placement = if self.invisible { None } else { self.placement };
-        let selected_sig = self.selected_sig;
-        let can_place = doc.signable.is_ok() && !doc.is_locked();
-        let placing_hint = self.placing_hint;
-        let mut clicked_sig: Option<usize> = None;
-
-        area.show_viewport(ui, |ui, viewport| {
-            ui.set_min_size(vec2(content_w, total_h));
-            let origin = ui.max_rect().min;
-            let mut budget = RENDER_BUDGET;
-            let mut y = PAGE_MARGIN;
-            let sigs: Vec<SignatureInfo> = doc
-                .report
-                .as_ref()
-                .map(|r| r.signatures.clone())
-                .unwrap_or_default();
-
-            for page in 0..doc.page_count() {
-                let (pw, ph) = doc.display_size(page);
-                let size = vec2(pw * zoom, ph * zoom);
-                let x = ((content_w - size.x) / 2.0).max(PAGE_MARGIN);
-                let local = Rect::from_min_size(Pos2::new(x, y), size);
-                y += size.y + PAGE_GAP;
-                if !viewport.expand(200.0).intersects(local) {
-                    continue;
-                }
-                let rect = local.translate(origin.to_vec2());
-                let painter = ui.painter_at(rect.expand(12.0));
-
-                // Shadow and paper
-                painter.rect_filled(
-                    rect.translate(vec2(0.0, 2.0)).expand(2.0),
-                    CornerRadius::same(3),
-                    Color32::from_black_alpha(28),
-                );
-                painter.rect_filled(rect, CornerRadius::ZERO, Color32::WHITE);
-
-                if !doc.has_texture(page, zoom) && budget > 0 {
-                    budget -= 1;
-                    doc.render(&ctx, page, zoom, ppp);
-                }
-                let tex = doc
-                    .cached_texture(page, zoom)
-                    .or_else(|| doc.any_texture(page))
-                    .map(|t| t.id());
-                match tex {
-                    Some(id) => {
-                        painter.image(
-                            id,
-                            rect,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
-                    None => {
-                        let msg = doc
-                            .render_errors
-                            .get(&page)
-                            .cloned()
-                            .unwrap_or_else(|| "Rendering...".into());
-                        painter.text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            msg,
-                            FontId::proportional(13.0),
-                            theme::MUTED,
-                        );
-                    }
-                }
-                if !doc.has_texture(page, zoom) {
-                    ctx.request_repaint();
-                }
-
-                let geom = doc.pages[page];
-                let to_screen =
-                    |u: f64, v: f64| -> Pos2 { rect.min + vec2(u as f32 * zoom, v as f32 * zoom) };
-
-                // Existing signature widgets
-                for (i, s) in sigs.iter().enumerate() {
-                    let (Some(p), Some(r)) = (s.page, s.rect) else {
-                        continue;
-                    };
-                    if p as usize != page {
-                        continue;
-                    }
-                    let (u, v, w, h) = geom.user_rect_to_display(r);
-                    let srect = Rect::from_min_max(to_screen(u, v), to_screen(u + w, v + h));
-                    let color = theme::status_color(s.status);
-                    let resp =
-                        ui.interact(srect, ui.scope_id().with(("sig-widget", i)), Sense::click());
-                    let emphasized = selected_sig == Some(i) || resp.hovered();
-                    if emphasized {
-                        painter.rect_filled(
-                            srect,
-                            CornerRadius::same(2),
-                            color.gamma_multiply(0.10),
-                        );
-                    }
-                    painter.rect_stroke(
-                        srect.expand(2.0),
-                        CornerRadius::same(3),
-                        Stroke::new(
-                            if emphasized { 2.0 } else { 1.0 },
-                            color.gamma_multiply(if emphasized { 1.0 } else { 0.6 }),
-                        ),
-                        StrokeKind::Outside,
-                    );
-                    if resp.clicked() {
-                        clicked_sig = Some(i);
-                    }
-                    resp.on_hover_ui(|ui| {
-                        ui.label(RichText::new(&s.signer_cn).strong());
-                        ui.label(RichText::new(s.status.label()).color(color));
-                        if let Some(t) = &s.signing_time {
-                            ui.label(t);
-                        }
-                    });
-                }
-
-                // Placement interaction
-                if can_place {
-                    let resp =
-                        ui.interact(rect, ui.scope_id().with(("page-drag", page)), Sense::drag());
-                    if resp.hovered() {
-                        ctx.set_cursor_icon(CursorIcon::Crosshair);
-                    }
-                    let to_disp = |pos: Pos2| -> (f64, f64) {
-                        let p = (pos - rect.min) / zoom;
-                        (
-                            f64::from(p.x).clamp(0.0, f64::from(pw)),
-                            f64::from(p.y).clamp(0.0, f64::from(ph)),
-                        )
-                    };
-                    if resp.drag_started() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let d = to_disp(pos);
-                            drag = Some(Drag {
-                                page,
-                                start: d,
-                                current: d,
-                            });
-                        }
-                    }
-                    if resp.dragged() {
-                        if let (Some(pos), Some(d)) = (resp.interact_pointer_pos(), drag.as_mut()) {
-                            if d.page == page {
-                                d.current = to_disp(pos);
-                            }
-                        }
-                    }
-                    if resp.drag_stopped() {
-                        if let Some(d) = drag.take().filter(|d| d.page == page) {
-                            let (u0, v0) = (d.start.0.min(d.current.0), d.start.1.min(d.current.1));
-                            let (w, h) = (
-                                (d.start.0 - d.current.0).abs(),
-                                (d.start.1 - d.current.1).abs(),
-                            );
-                            if w >= MIN_BOX.0 && h >= MIN_BOX.1 {
-                                new_placement = Some(Placement {
-                                    page,
-                                    rect: geom.display_rect_to_user(u0, v0, w, h),
-                                });
-                            } else if w < 3.0 && h < 3.0 {
-                                // A click: drop a default-sized box centred on the pointer.
-                                let (bw, bh) = (
-                                    220.0f64.min(f64::from(pw) - 4.0),
-                                    64.0f64.min(f64::from(ph) - 4.0),
-                                );
-                                let u = (d.start.0 - bw / 2.0).clamp(0.0, f64::from(pw) - bw);
-                                let v = (d.start.1 - bh / 2.0).clamp(0.0, f64::from(ph) - bh);
-                                new_placement = Some(Placement {
-                                    page,
-                                    rect: geom.display_rect_to_user(u, v, bw, bh),
-                                });
-                            }
-                        }
-                    }
-                }
-
-                // Live preview of the in-progress drag or the chosen placement
-                let preview: Option<(f64, f64, f64, f64, bool)> = match drag {
-                    Some(d) if d.page == page => Some((
-                        d.start.0.min(d.current.0),
-                        d.start.1.min(d.current.1),
-                        (d.start.0 - d.current.0).abs(),
-                        (d.start.1 - d.current.1).abs(),
-                        true,
-                    )),
-                    _ => placement.filter(|p| p.page == page).map(|p| {
-                        let (u, v, w, h) = geom.user_rect_to_display(p.rect);
-                        (u, v, w, h, false)
-                    }),
-                };
-                if let Some((u, v, w, h, live)) = preview {
-                    let prect = Rect::from_min_max(to_screen(u, v), to_screen(u + w, v + h));
-                    let aspect = if preset.needs_logo() {
-                        logo_aspect
-                    } else {
-                        None
-                    };
-                    let shapes = appearance::compose(w, h, &preview_text, preset, aspect);
-                    paint_shapes(&painter, prect, h, zoom, &shapes, logo_tex);
-                    if live {
-                        painter.rect_stroke(
-                            prect,
-                            CornerRadius::ZERO,
-                            Stroke::new(1.5, theme::ACCENT),
-                            StrokeKind::Outside,
-                        );
-                    } else if w >= MIN_BOX.0
-                        && h >= MIN_BOX.1
-                        && preset.needs_logo()
-                        && logo_aspect.is_none()
-                    {
-                        painter.rect_stroke(
-                            prect,
-                            CornerRadius::ZERO,
-                            Stroke::new(1.5, theme::WARN),
-                            StrokeKind::Outside,
-                        );
-                    }
-                }
-            }
-
-            if placing_hint && can_place {
-                let hint = Rect::from_center_size(
-                    Pos2::new(viewport.center().x, viewport.min.y + 26.0) + origin.to_vec2(),
-                    vec2(360.0, 30.0),
-                );
-                let painter = ui.painter();
-                painter.rect_filled(
-                    hint,
-                    CornerRadius::same(15),
-                    theme::ACCENT.gamma_multiply(0.92),
-                );
-                painter.text(
-                    hint.center(),
-                    Align2::CENTER_CENTER,
-                    "Drag a rectangle on a page to place the signature",
-                    FontId::proportional(13.0),
-                    Color32::WHITE,
-                );
-            }
-        });
-
-        self.drag = drag;
-        if let Some(p) = new_placement {
-            self.placement = Some(p);
-            self.placing_hint = false;
-            self.invisible = false;
-            self.status = format!(
-                "Signature box on page {}: {:.0} x {:.0} pt at ({:.1}, {:.1}).",
-                p.page + 1,
-                p.rect[2] - p.rect[0],
-                p.rect[3] - p.rect[1],
-                p.rect[0],
-                p.rect[1]
-            );
-        }
-        if let Some(i) = clicked_sig {
-            self.selected_sig = if self.selected_sig == Some(i) {
-                None
-            } else {
-                Some(i)
-            };
-        }
-    }
-
-    fn error_modal(&mut self, ctx: &egui::Context) {
-        let Some(err) = &self.error else { return };
-        let mut close = false;
-        let resp = Modal::new(Id::unique("error-modal")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 12.0, theme::BAD);
-                ui.painter().text(
-                    r.center(),
-                    Align2::CENTER_CENTER,
-                    "!",
-                    FontId::proportional(16.0),
-                    Color32::WHITE,
-                );
-                ui.heading(&err.title);
-            });
-            ui.add_space(8.0);
-            ui.label(&err.message);
-            ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add(egui::Button::new("OK").min_size(vec2(80.0, 26.0)))
+                    .add_enabled(
+                        has_doc,
+                        egui::Button::new("Close Tab").shortcut_text(sc(&SC_CLOSE)),
+                    )
                     .clicked()
                 {
-                    close = true;
+                    ui.close();
+                    if let Some(i) = self.active {
+                        self.close_tab(i);
+                    }
+                }
+                if self.pdfium.is_err() && ui.button("Locate PDFium...").clicked() {
+                    ui.close();
+                    self.locate_pdfium();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ui.close();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                let has_sel = self.tab().is_some_and(|t| t.selection.is_some());
+                let copy_sc =
+                    ctx.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::C));
+                if ui
+                    .add_enabled(has_sel, egui::Button::new("Copy").shortcut_text(copy_sc))
+                    .clicked()
+                {
+                    ui.close();
+                    if let Some(t) = self.tab_mut().and_then(DocTab::selected_text) {
+                        ctx.copy_text(t.clone());
+                        self.notify(&ctx, format!("Copied {} characters.", t.chars().count()));
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        has_doc,
+                        egui::Button::new("Select All on Page").shortcut_text(sc(&SC_SELECT_ALL)),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    if let Some(t) = self.tab_mut() {
+                        t.select_all_on_page();
+                    }
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        has_doc,
+                        egui::Button::new("Find...").shortcut_text(sc(&SC_FIND)),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    if let Some(t) = self.tab_mut() {
+                        t.search.open = true;
+                        t.search.focus = true;
+                    }
+                }
+            });
+            ui.menu_button("View", |ui| {
+                let enabled = has_doc;
+                let act = |ui: &mut Ui, label: &str, s: Option<&KeyboardShortcut>| -> bool {
+                    let mut b = egui::Button::new(label);
+                    if let Some(s) = s {
+                        b = b.shortcut_text(sc(s));
+                    }
+                    let clicked = ui.add_enabled(enabled, b).clicked();
+                    if clicked {
+                        ui.close();
+                    }
+                    clicked
+                };
+                if act(ui, "Zoom In", Some(&SC_ZOOM_IN)) {
+                    if let Some(t) = self.tab_mut() {
+                        t.step_zoom(1);
+                    }
+                }
+                if act(ui, "Zoom Out", Some(&SC_ZOOM_OUT)) {
+                    if let Some(t) = self.tab_mut() {
+                        t.step_zoom(-1);
+                    }
+                }
+                if act(ui, "Fit Width", Some(&SC_FIT_W)) {
+                    if let Some(t) = self.tab_mut() {
+                        t.set_fit(Fit::Width);
+                    }
+                }
+                if act(ui, "Fit Page", Some(&SC_FIT_P)) {
+                    if let Some(t) = self.tab_mut() {
+                        t.set_fit(Fit::Page);
+                    }
+                }
+                if act(ui, "Actual Size", Some(&SC_ACTUAL)) {
+                    if let Some(t) = self.tab_mut() {
+                        t.set_zoom(1.0);
+                    }
+                }
+                ui.separator();
+                for (n, label) in [
+                    (Nav::Pages, "Page Thumbnails"),
+                    (Nav::Bookmarks, "Bookmarks"),
+                    (Nav::Signatures, "Signature Panel"),
+                ] {
+                    if act(ui, label, None) {
+                        if let Some(t) = self.tab_mut() {
+                            t.nav = Some(n);
+                        }
+                    }
+                }
+                ui.separator();
+                let mut night = self.settings.night;
+                if ui.checkbox(&mut night, "Night Reading Mode").changed() {
+                    self.settings.night = night;
+                    ui.close();
+                }
+                let mut dark = self.settings.dark;
+                if ui.checkbox(&mut dark, "Dark Theme").changed() {
+                    self.settings.dark = dark;
+                    ui.close();
+                }
+            });
+            ui.menu_button("Sign", |ui| {
+                if ui
+                    .add(egui::Button::new("Sign with Certificate...").shortcut_text(sc(&SC_SIGN)))
+                    .clicked()
+                {
+                    ui.close();
+                    self.start_signing(&ctx, false);
+                }
+                if ui
+                    .add_enabled(has_doc, egui::Button::new("Sign Invisibly..."))
+                    .clicked()
+                {
+                    ui.close();
+                    self.start_signing(&ctx, true);
+                }
+                ui.separator();
+                if ui.button("Add Digital ID File...").clicked() {
+                    ui.close();
+                    self.add_digital_id_dialog();
+                }
+                if ui.button("Create Test Digital ID...").clicked() {
+                    ui.close();
+                    self.keygen = Some(KeygenForm::default());
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(has_doc, egui::Button::new("Validate All Signatures"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.reverify(&ctx);
+                }
+                let signed = self.tab().is_some_and(|t| t.doc.signature_count() > 0);
+                if ui
+                    .add_enabled(signed, egui::Button::new("Export Verification Report..."))
+                    .clicked()
+                {
+                    ui.close();
+                    self.export_report(&ctx);
+                }
+            });
+            ui.menu_button("Help", |ui| {
+                if ui.button("Keyboard Shortcuts").clicked() {
+                    ui.close();
+                    self.shortcuts = true;
+                }
+                if ui.button("About PDF Signer").clicked() {
+                    ui.close();
+                    self.about = true;
                 }
             });
         });
-        if close || resp.should_close() || ctx.input(|i| i.key_pressed(Key::Enter)) {
-            self.error = None;
+    }
+
+    fn tab_strip(&mut self, ui: &mut Ui) {
+        let pal = theme::p();
+        let mut activate = None;
+        let mut close = None;
+        let mut open = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let home_sel = self.active.is_none();
+            let (rect, resp) = ui.allocate_exact_size(vec2(86.0, 34.0), Sense::click());
+            paint_tab_bg(ui, rect, home_sel, resp.hovered());
+            paint_icon(
+                ui,
+                rect.left_center() + vec2(14.0, 0.0),
+                icons::ICON_HOME,
+                18.0,
+                if home_sel { pal.accent } else { pal.muted },
+            );
+            ui.painter().text(
+                rect.left_center() + vec2(32.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                "Home",
+                egui::FontId::proportional(13.0),
+                pal.text,
+            );
+            if resp.clicked() {
+                activate = Some(None);
+            }
+            for (i, t) in self.tabs.iter().enumerate() {
+                let sel = self.active == Some(i);
+                let title = truncate(&t.doc.title, 30);
+                let text_w = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(title.clone(), egui::FontId::proportional(13.0), pal.text)
+                        .size()
+                        .x
+                });
+                let w = (text_w + 72.0).clamp(120.0, 300.0);
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+                paint_tab_bg(ui, rect, sel, resp.hovered());
+                let (icon, icon_color) = if t.doc.read_only {
+                    (icons::ICON_HISTORY, pal.warn)
+                } else {
+                    (icons::ICON_PICTURE_AS_PDF, Color32::from_rgb(214, 48, 49))
+                };
+                paint_icon(
+                    ui,
+                    rect.left_center() + vec2(16.0, 0.0),
+                    icon,
+                    17.0,
+                    icon_color,
+                );
+                ui.painter().text(
+                    rect.left_center() + vec2(32.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    title,
+                    egui::FontId::proportional(13.0),
+                    if sel {
+                        pal.text
+                    } else {
+                        pal.text.gamma_multiply(0.8)
+                    },
+                );
+                let close_rect = egui::Rect::from_center_size(
+                    rect.right_center() - vec2(16.0, 0.0),
+                    vec2(20.0, 20.0),
+                );
+                let close_resp = ui.interact(
+                    close_rect,
+                    ui.scope_id().with(("tab-close", t.id)),
+                    Sense::click(),
+                );
+                if sel || resp.hovered() || close_resp.hovered() {
+                    if close_resp.hovered() {
+                        ui.painter()
+                            .rect_filled(close_rect, CornerRadius::same(4), pal.hover);
+                    }
+                    paint_icon(ui, close_rect.center(), icons::ICON_CLOSE, 15.0, pal.muted);
+                }
+                if close_resp.clicked() || resp.middle_clicked() {
+                    close = Some(i);
+                } else if resp.clicked() {
+                    activate = Some(Some(i));
+                }
+                resp.on_hover_text(t.doc.path.display().to_string());
+            }
+            if theme::tool_button(ui, icons::ICON_ADD, "Open a PDF", false).clicked() {
+                open = true;
+            }
+        });
+        if let Some(a) = activate {
+            self.active = a;
+        }
+        if let Some(i) = close {
+            self.close_tab(i);
+        }
+        if open {
+            self.open_dialog();
         }
     }
 
-    fn keygen_modal(&mut self, ctx: &egui::Context) {
-        // Poll the worker thread.
-        let mut finished = None;
-        if let Some(form) = &mut self.keygen {
-            if let Some(rx) = &form.working {
-                match rx.try_recv() {
-                    Ok(r) => finished = Some(r),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint(),
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        finished = Some(Err("key generation stopped unexpectedly".into()))
-                    }
-                }
+    fn toolbar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let pal = theme::p();
+        let mut sign = false;
+        let mut verify = false;
+        let Some(tab) = self.tab_mut() else { return };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if theme::tool_button(
+                ui,
+                icons::ICON_VIEW_SIDEBAR,
+                "Navigation pane",
+                tab.nav.is_some(),
+            )
+            .clicked()
+            {
+                tab.nav = if tab.nav.is_some() {
+                    None
+                } else {
+                    Some(Nav::Pages)
+                };
             }
-        }
-        match finished {
-            Some(Ok(p12)) => return self.finish_keygen(p12),
-            Some(Err(e)) => {
-                if let Some(f) = &mut self.keygen {
-                    f.working = None;
-                    f.error = Some(e);
-                }
+            ui.separator();
+            if theme::tool_button(
+                ui,
+                icons::ICON_ARROW_SELECTOR_TOOL,
+                "Select text",
+                tab.tool == Tool::Select && !tab.placing,
+            )
+            .clicked()
+            {
+                tab.tool = Tool::Select;
+                tab.placing = false;
             }
-            None => {}
-        }
-
-        let Some(form) = &mut self.keygen else { return };
-        let busy = form.working.is_some();
-        let mut cancel = false;
-        let mut generate = false;
-        let resp = Modal::new(Id::unique("keygen-modal")).show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.heading("Generate Test Certificate");
-            ui.label(
-                RichText::new("Creates a self-signed signing certificate and saves it as a password-protected .p12 file. Self-signed certificates are for testing: readers show the signer as untrusted until the certificate is trusted manually.")
-                    .color(theme::MUTED)
-                    .small(),
+            if theme::tool_button(
+                ui,
+                icons::ICON_PAN_TOOL,
+                "Hand tool",
+                tab.tool == Tool::Hand && !tab.placing,
+            )
+            .clicked()
+            {
+                tab.tool = Tool::Hand;
+                tab.placing = false;
+            }
+            ui.separator();
+            let n = tab.doc.page_count();
+            if theme::tool_button(ui, icons::ICON_CHEVRON_LEFT, "Previous page", false).clicked()
+                && tab.current_page > 0
+            {
+                tab.go_to_page(tab.current_page - 1);
+            }
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut tab.page_input)
+                    .desired_width(34.0)
+                    .align(egui::Align2::CENTER_CENTER),
             );
-            ui.add_space(10.0);
-            ui.add_enabled_ui(!busy, |ui| {
-                egui::Grid::new("keygen-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    let w = 280.0;
-                    ui.label("Name (CN) *");
-                    ui.add(egui::TextEdit::singleline(&mut form.cn).hint_text("Jane Doe").desired_width(w));
-                    ui.end_row();
-                    ui.label("Organization");
-                    ui.add(egui::TextEdit::singleline(&mut form.org).hint_text("optional").desired_width(w));
-                    ui.end_row();
-                    ui.label("E-mail");
-                    ui.add(egui::TextEdit::singleline(&mut form.email).hint_text("optional").desired_width(w));
-                    ui.end_row();
-                    ui.label("Country");
-                    ui.add(egui::TextEdit::singleline(&mut form.country).hint_text("two letters, e.g. DE").char_limit(2).desired_width(60.0));
-                    ui.end_row();
-                    ui.label("Key type");
-                    egui::ComboBox::from_id_salt("keygen-alg").selected_text(form.algorithm.label()).show_ui(ui, |ui| {
-                        for a in KeyAlgorithm::ALL {
-                            ui.selectable_value(&mut form.algorithm, a, a.label());
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Valid for");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut form.days).range(1..=3650).speed(5));
-                        ui.label("days");
-                    });
-                    ui.end_row();
-                    ui.label("Password *");
-                    ui.add(egui::TextEdit::singleline(&mut form.password).password(true).desired_width(w));
-                    ui.end_row();
-                    ui.label("Confirm *");
-                    ui.add(egui::TextEdit::singleline(&mut form.confirm).password(true).desired_width(w));
-                    ui.end_row();
-                });
-            });
-            if let Some(e) = &form.error {
-                ui.add_space(6.0);
-                ui.label(RichText::new(e).color(theme::BAD));
+            if resp.lost_focus() {
+                if let Ok(p) = tab.page_input.trim().parse::<usize>() {
+                    tab.go_to_page(p.clamp(1, n) - 1);
+                } else {
+                    tab.page_input = (tab.current_page + 1).to_string();
+                }
             }
-            ui.add_space(12.0);
+            ui.label(RichText::new(format!("/ {n}")).color(pal.muted));
+            if theme::tool_button(ui, icons::ICON_CHEVRON_RIGHT, "Next page", false).clicked()
+                && tab.current_page + 1 < n
+            {
+                tab.go_to_page(tab.current_page + 1);
+            }
+            ui.separator();
+            if theme::tool_button(ui, icons::ICON_ZOOM_OUT, "Zoom out", false).clicked() {
+                tab.step_zoom(-1);
+            }
+            egui::ComboBox::from_id_salt(("zoom", tab.id))
+                .width(70.0)
+                .selected_text(format!("{:.0}%", tab.zoom * 100.0))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(tab.fit == Fit::Width, "Fit width")
+                        .clicked()
+                    {
+                        tab.set_fit(Fit::Width);
+                    }
+                    if ui
+                        .selectable_label(tab.fit == Fit::Page, "Fit page")
+                        .clicked()
+                    {
+                        tab.set_fit(Fit::Page);
+                    }
+                    ui.separator();
+                    for z in ZOOM_STEPS {
+                        let on = tab.fit == Fit::Custom && (tab.zoom - z).abs() < 0.001;
+                        if ui
+                            .selectable_label(on, format!("{:.0}%", z * 100.0))
+                            .clicked()
+                        {
+                            tab.set_zoom(z);
+                        }
+                    }
+                });
+            if theme::tool_button(ui, icons::ICON_ZOOM_IN, "Zoom in", false).clicked() {
+                tab.step_zoom(1);
+            }
+            if theme::tool_button(ui, icons::ICON_FIT_SCREEN, "Fit page", tab.fit == Fit::Page)
+                .clicked()
+            {
+                tab.set_fit(if tab.fit == Fit::Page {
+                    Fit::Width
+                } else {
+                    Fit::Page
+                });
+            }
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let gen = egui::Button::new(RichText::new("Generate & Save...").color(Color32::WHITE).strong()).fill(theme::ACCENT);
-                if ui.add_enabled(!busy, gen).clicked() {
-                    generate = true;
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let signable = tab.doc.signable.is_ok() && !tab.doc.is_locked();
+                let label = if tab.placing {
+                    "Drag a box on the page"
+                } else {
+                    "Sign with certificate"
+                };
+                if theme::primary_button(
+                    ui,
+                    label,
+                    Some(icons::ICON_SIGNATURE),
+                    signable && !tab.placing,
+                )
+                .on_hover_text("Sign with a digital ID (Ctrl/Cmd+Shift+S)")
+                .clicked()
+                {
+                    sign = true;
                 }
-                if ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked() {
-                    cancel = true;
+                if theme::tool_button(ui, icons::ICON_VERIFIED, "Validate all signatures", false)
+                    .clicked()
+                {
+                    verify = true;
                 }
-                if busy {
-                    ui.spinner();
-                    ui.label(RichText::new("Generating key...").color(theme::MUTED));
+                if tab.search.open {
+                    if theme::tool_button(ui, icons::ICON_CLOSE, "Close search", false).clicked() {
+                        tab.search.open = false;
+                        tab.search.query.clear();
+                        tab.search_reset();
+                    }
+                    if theme::tool_button(ui, icons::ICON_EXPAND_MORE, "Next result (Enter)", false)
+                        .clicked()
+                    {
+                        tab.search_step(1);
+                    }
+                    let total = tab.search.hits.len();
+                    let label = if tab.search.query.trim().is_empty() {
+                        String::new()
+                    } else if !tab.search.done(tab.doc.page_count()) {
+                        format!("{total}...")
+                    } else if total == 0 {
+                        "No results".into()
+                    } else {
+                        format!("{} of {total}", tab.search.current.map_or(0, |c| c + 1))
+                    };
+                    ui.label(RichText::new(label).small().color(pal.muted));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut tab.search.query)
+                            .hint_text("Find in document")
+                            .desired_width(170.0),
+                    );
+                    if tab.search.focus {
+                        resp.request_focus();
+                        tab.search.focus = false;
+                    }
+                    if resp.changed() {
+                        tab.search_reset();
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let back = ui.input(|i| i.modifiers.shift);
+                        tab.search_step(if back { -1 } else { 1 });
+                        resp.request_focus();
+                    }
+                } else if theme::tool_button(ui, icons::ICON_SEARCH, "Find (Ctrl/Cmd+F)", false)
+                    .clicked()
+                {
+                    tab.search.open = true;
+                    tab.search.focus = true;
                 }
             });
         });
-        if cancel || (resp.should_close() && !busy) {
-            self.keygen = None;
-        } else if generate {
-            self.start_keygen();
+        if sign {
+            self.start_signing(&ctx, false);
         }
+        if verify {
+            self.reverify(&ctx);
+        }
+    }
+
+    /// The coloured bar under the toolbar, like Acrobat's signature message bar.
+    fn signature_bar(&mut self, ui: &mut Ui) {
+        let Some(tab) = self.tab_mut() else { return };
+        let pal = theme::p();
+        let (color, text, icon) = if tab.doc.read_only {
+            (
+                pal.warn,
+                "You are viewing an earlier signed version of this document. It is read-only."
+                    .to_string(),
+                icons::ICON_HISTORY,
+            )
+        } else if let Some((c, t)) = navpane::summary(tab) {
+            let i = if c == pal.ok {
+                icons::ICON_VERIFIED
+            } else {
+                icons::ICON_GPP_BAD
+            };
+            (c, t, i)
+        } else {
+            return;
+        };
+        egui::Frame::new()
+            .fill(theme::tint(color, 0.10))
+            .inner_margin(egui::Margin::symmetric(12, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(theme::icon_filled(icon, 18.0).color(color));
+                    ui.label(RichText::new(text).color(color).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Signature Panel").clicked() {
+                            tab.nav = Some(Nav::Signatures);
+                        }
+                    });
+                });
+            });
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        let pal = theme::p();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&self.status).small().color(pal.muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(tab) = self.tab() {
+                    let (w, h) = tab.doc.display_size(tab.current_page);
+                    ui.label(
+                        RichText::new(format!(
+                            "{:.0} x {:.0} pt  ({:.2} x {:.2} in)",
+                            w,
+                            h,
+                            w / 72.0,
+                            h / 72.0
+                        ))
+                        .small()
+                        .color(pal.muted),
+                    );
+                }
+                if let Some(cn) = self.current_signer() {
+                    ui.label(
+                        RichText::new(format!("Digital ID: {cn}"))
+                            .small()
+                            .color(pal.muted),
+                    );
+                }
+            });
+        });
+    }
+
+    fn document_view(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let pal = theme::p();
+        let mut nav_events = Vec::new();
+        if let Some(tab) = self.tab_mut() {
+            egui::Panel::left(("rail", tab.id))
+                .exact_size(46.0)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.chrome_deep)
+                        .stroke(Stroke::new(1.0, pal.border)),
+                )
+                .show(ui, |ui| navpane::rail(ui, tab));
+            if tab.nav.is_some() {
+                egui::Panel::left(("nav", tab.id))
+                    .default_size(270.0)
+                    .size_range(200.0..=460.0)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(pal.chrome)
+                            .inner_margin(egui::Margin::symmetric(10, 8)),
+                    )
+                    .show(ui, |ui| navpane::panel(ui, tab, &mut nav_events));
+            }
+        }
+        for e in nav_events {
+            match e {
+                NavEvent::ShowProperties(i) => self.sig_properties = Some(i),
+                NavEvent::ViewRevision(i) => self.view_revision(i),
+                NavEvent::ExportReport => self.export_report(&ctx),
+            }
+        }
+
+        // Preview of the signature being placed
+        let cn = self.current_signer();
+        let date = crate::dialogs::now_iso(self.settings.local_time);
+        let preview = Preview {
+            text: self.appearance_text(cn.as_deref(), date),
+            preset: self.preset,
+            logo_tex: self.logo_texture(&ctx),
+            logo_aspect: self.logo.as_ref().map(|l| l.image.aspect()),
+        };
+        let night = self.settings.night;
+        let mut events = Vec::new();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(pal.canvas))
+            .show(ui, |ui| {
+                if let Some(tab) = self.tab_mut() {
+                    events = tab.canvas(ui, night, &preview);
+                    if tab.placing {
+                        placing_hint(ui, tab);
+                    }
+                }
+            });
+        for e in events {
+            match e {
+                ViewerEvent::Placed(p) => {
+                    let id = {
+                        let Some(tab) = self.tab_mut() else { continue };
+                        tab.placing = false;
+                        tab.pending = Some(p);
+                        tab.id
+                    };
+                    self.sign_dialog = Some(SignDialog::new(self, id, Some(p)));
+                }
+                ViewerEvent::SelectSignature(i) => {
+                    if let Some(tab) = self.tab_mut() {
+                        tab.selected_sig = Some(i);
+                        tab.nav = Some(Nav::Signatures);
+                    }
+                }
+                ViewerEvent::Copy(text) => {
+                    ctx.copy_text(text.clone());
+                    self.notify(&ctx, format!("Copied {} characters.", text.chars().count()));
+                }
+            }
+        }
+    }
+
+    fn toast_ui(&mut self, ctx: &egui::Context) {
+        let Some((text, t0)) = self.toast.clone() else {
+            return;
+        };
+        let age = ctx.input(|i| i.time) - t0;
+        if age > 3.5 {
+            self.toast = None;
+            return;
+        }
+        ctx.request_repaint();
+        let alpha = if age > 3.0 {
+            ((3.5 - age) / 0.5) as f32
+        } else {
+            1.0
+        };
+        egui::Area::new(Id::unique("toast"))
+            .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -44.0))
+            .interactable(false)
+            .order(egui::Order::Tooltip)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(33, 37, 46).gamma_multiply(alpha))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(text).color(Color32::WHITE.gamma_multiply(alpha)));
+                    });
+            });
     }
 }
 
-impl eframe::App for SignerApp {
+fn placing_hint(ui: &mut Ui, tab: &mut DocTab) {
+    let pal = theme::p();
+    let rect = ui.max_rect();
+    egui::Area::new(Id::unique(("placing-hint", tab.id)))
+        .fixed_pos(egui::pos2(rect.center().x - 250.0, rect.top() + 12.0))
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(pal.accent)
+                .corner_radius(CornerRadius::same(18))
+                .inner_margin(egui::Margin::symmetric(16, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::icon(icons::ICON_SIGNATURE, 18.0).color(Color32::WHITE));
+                        ui.label(
+                            RichText::new(
+                                "Drag to create a signature field, or click to place one",
+                            )
+                            .color(Color32::WHITE),
+                        );
+                        let cancel =
+                            egui::Button::new(RichText::new("Cancel").color(Color32::WHITE))
+                                .fill(Color32::from_white_alpha(40));
+                        if ui.add(cancel).clicked() {
+                            tab.placing = false;
+                        }
+                    });
+                });
+        });
+}
+
+fn paint_icon(
+    ui: &Ui,
+    center: egui::Pos2,
+    i: egui_material_icons::MaterialIcon,
+    size: f32,
+    color: Color32,
+) {
+    ui.painter().text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        i.codepoint,
+        egui::FontId::new(size, i.outlined().font_family()),
+        color,
+    );
+}
+
+fn paint_tab_bg(ui: &Ui, rect: egui::Rect, selected: bool, hovered: bool) {
+    let pal = theme::p();
+    if selected {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius {
+                nw: 8,
+                ne: 8,
+                sw: 0,
+                se: 0,
+            },
+            pal.chrome,
+        );
+        ui.painter().hline(
+            rect.x_range().shrink(6.0),
+            rect.top() + 1.0,
+            Stroke::new(2.0, pal.accent),
+        );
+    } else if hovered {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(0.0, 3.0)),
+            CornerRadius::same(6),
+            pal.hover,
+        );
+    }
+}
+
+pub(crate) fn file_label(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n.saturating_sub(3)).collect::<String>() + "..."
+    }
+}
+
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("pdf.partial");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)
+}
+
+impl eframe::App for App {
     /// Scenario mode keeps painting even when the window is hidden or
     /// occluded (for example on a locked screen), so captures always finish.
     #[cfg(feature = "screenshots")]
@@ -1713,15 +1570,22 @@ impl eframe::App for SignerApp {
         if self.scenario.is_some() {
             return;
         }
-        eframe::set_value(storage, eframe::APP_KEY, &self.settings());
+        self.update_reading_positions();
+        self.settings.preset = self.preset.id().into();
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.applied_dark != Some(self.settings.dark) {
+            theme::apply(&ctx, self.settings.dark);
+            self.applied_dark = Some(self.settings.dark);
+        }
+        let pal = theme::p();
         self.handle_shortcuts(&ctx);
 
-        let title = match &self.doc {
-            Some(d) => format!("{} - PDF Signer", d.file_name()),
+        let title = match self.tab() {
+            Some(t) => format!("{} - PDF Signer", t.doc.title),
             None => "PDF Signer".into(),
         };
         if title != self.last_title {
@@ -1729,299 +1593,66 @@ impl eframe::App for SignerApp {
             self.last_title = title;
         }
 
-        egui::Panel::top("toolbar")
+        egui::Panel::top("chrome")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
+                    .fill(pal.chrome_deep)
+                    .inner_margin(egui::Margin {
+                        left: 8,
+                        right: 8,
+                        top: 4,
+                        bottom: 0,
+                    }),
             )
-            .show(ui, |ui| self.toolbar(ui));
+            .show(ui, |ui| {
+                self.menu_bar(ui);
+                ui.add_space(2.0);
+                self.tab_strip(ui);
+            });
+        if self.active.is_some() {
+            egui::Panel::top("toolbar")
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.chrome)
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .stroke(Stroke::new(1.0, pal.border)),
+                )
+                .show(ui, |ui| self.toolbar(ui));
+            if self
+                .tab()
+                .is_some_and(|t| t.doc.signature_count() > 0 || t.doc.read_only)
+            {
+                egui::Panel::top("sigbar")
+                    .frame(egui::Frame::new())
+                    .show(ui, |ui| self.signature_bar(ui));
+            }
+        }
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(egui::Margin::symmetric(12, 4)),
+                    .fill(pal.chrome_deep)
+                    .inner_margin(egui::Margin::symmetric(12, 3)),
             )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.status).color(theme::MUTED).small());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(id) = &self.identity {
-                            ui.label(
-                                RichText::new(format!("Signing as {}", id.common_name))
-                                    .small()
-                                    .color(theme::OK),
-                            );
-                        }
-                    });
-                });
-            });
-        egui::Panel::right("sidebar")
-            .resizable(true)
-            .default_size(360.0)
-            .size_range(300.0..=520.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
-            )
-            .show(ui, |ui| self.sidebar(ui));
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::CANVAS))
-            .show(ui, |ui| self.viewer(ui));
+            .show(ui, |ui| self.status_bar(ui));
 
-        self.keygen_modal(&ctx);
-        self.error_modal(&ctx);
+        if self.active.is_some() {
+            self.document_view(ui);
+        } else {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(pal.chrome_deep))
+                .show(ui, |ui| home::show(self, ui));
+        }
+
+        self.sign_dialog_ui(&ctx);
+        self.keygen_ui(&ctx);
+        self.properties_ui(&ctx);
+        self.sig_properties_ui(&ctx);
+        self.about_ui(&ctx);
+        self.shortcuts_ui(&ctx);
+        self.error_ui(&ctx);
+        self.toast_ui(&ctx);
 
         #[cfg(feature = "screenshots")]
         scenario::drive(self, &ctx);
-    }
-}
-
-/// Paint appearance shapes (box coordinates, origin bottom-left, PDF points)
-/// into `rect` on screen, `scale` screen points per PDF point.
-fn paint_shapes(
-    painter: &egui::Painter,
-    rect: Rect,
-    box_h: f64,
-    scale: f32,
-    shapes: &[appearance::Shape],
-    logo: Option<egui::TextureId>,
-) {
-    use appearance::Shape;
-    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    let pos = |x: f64, y: f64| rect.min + vec2(x as f32 * scale, (box_h - y) as f32 * scale);
-    let col = |c: [f64; 3]| {
-        Color32::from_rgb(
-            (c[0] * 255.0) as u8,
-            (c[1] * 255.0) as u8,
-            (c[2] * 255.0) as u8,
-        )
-    };
-    for shape in shapes {
-        match shape {
-            Shape::Rect {
-                x,
-                y,
-                w,
-                h,
-                radius,
-                fill,
-                stroke,
-            } => {
-                let r = Rect::from_two_pos(pos(*x, *y), pos(x + w, y + h));
-                let cr =
-                    CornerRadius::same((radius * f64::from(scale)).round().clamp(0.0, 255.0) as u8);
-                if let Some(c) = fill {
-                    painter.rect_filled(r, cr, col(*c));
-                }
-                if let Some((c, lw)) = stroke {
-                    painter.rect_stroke(
-                        r,
-                        cr,
-                        Stroke::new((*lw as f32 * scale).max(0.5), col(*c)),
-                        StrokeKind::Middle,
-                    );
-                }
-            }
-            Shape::Line {
-                x1,
-                y1,
-                x2,
-                y2,
-                color,
-                width,
-            } => {
-                painter.line_segment(
-                    [pos(*x1, *y1), pos(*x2, *y2)],
-                    Stroke::new((*width as f32 * scale).max(0.5), col(*color)),
-                );
-            }
-            Shape::Image {
-                x,
-                y,
-                w,
-                h,
-                opacity,
-            } => {
-                if let Some(tex) = logo {
-                    let r = Rect::from_two_pos(pos(*x, *y), pos(x + w, y + h));
-                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                    painter.image(tex, r, uv, Color32::WHITE.gamma_multiply(*opacity as f32));
-                }
-            }
-            Shape::Text {
-                x,
-                y,
-                size,
-                bold,
-                color,
-                text,
-            } => {
-                let px = (*size as f32 * scale).max(1.0);
-                if px < 2.0 {
-                    // Too small to read: draw a hint of the line instead of noise.
-                    let w = appearance::text_width(text, *bold) as f32 * px;
-                    let p = pos(*x, *y);
-                    painter.line_segment(
-                        [p - vec2(0.0, px * 0.35), p + vec2(w, -px * 0.35)],
-                        Stroke::new(px * 0.6, col(*color).gamma_multiply(0.6)),
-                    );
-                    continue;
-                }
-                let font = if *bold {
-                    FontId::new(px, egui::FontFamily::Name("bold".into()))
-                } else {
-                    FontId::proportional(px)
-                };
-                painter.text(
-                    pos(*x, *y) + vec2(0.0, px * 0.22),
-                    Align2::LEFT_BOTTOM,
-                    text,
-                    font,
-                    col(*color),
-                );
-            }
-        }
-    }
-}
-
-fn signature_card(ui: &mut Ui, index: usize, s: &SignatureInfo, selected: bool) -> bool {
-    let color = theme::status_color(s.status);
-    let frame = egui::Frame::new()
-        .fill(if selected {
-            color.gamma_multiply(0.07)
-        } else {
-            Color32::WHITE
-        })
-        .stroke(Stroke::new(
-            if selected { 1.5 } else { 1.0 },
-            if selected { color } else { theme::BORDER },
-        ))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::same(10));
-    let inner = frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            theme::pill(ui, s.status.label(), color);
-            if let Some(p) = s.certification {
-                theme::pill(ui, &format!("Certified P={p}"), theme::ACCENT);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("#{}", index + 1))
-                        .color(theme::MUTED)
-                        .small(),
-                );
-            });
-        });
-        ui.add_space(2.0);
-        ui.label(RichText::new(&s.signer_cn).strong().size(14.0));
-        if let Some(t) = &s.signing_time {
-            ui.label(
-                RichText::new(t.replace('T', " ").replace('Z', " UTC"))
-                    .color(theme::MUTED)
-                    .small(),
-            );
-        }
-        if let Some(r) = &s.reason {
-            ui.label(RichText::new(format!("Reason: {r}")).small());
-        }
-        if let Some(l) = &s.location {
-            ui.label(RichText::new(format!("Location: {l}")).small());
-        }
-        let place = match (s.page, s.rect) {
-            (Some(p), Some(_)) => format!("Page {}  -  {}", p + 1, s.field_name),
-            _ => format!("Invisible  -  {}", s.field_name),
-        };
-        ui.label(RichText::new(place).color(theme::MUTED).small());
-        if selected {
-            ui.add_space(4.0);
-            ui.separator();
-            for n in &s.notes {
-                ui.label(RichText::new(format!("- {n}")).small());
-            }
-        }
-    });
-    inner
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
-}
-
-fn chrono_now_iso() -> String {
-    // Avoid a direct chrono dependency in the GUI: format via std.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = now.as_secs() as i64;
-    let millis = now.subsec_millis();
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{millis:03}Z",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
-}
-
-/// Howard Hinnant's days-to-civil algorithm.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-fn sanitize_file_name(s: &str) -> String {
-    let cleaned: String = s
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let cleaned = cleaned.trim().replace(' ', "-");
-    if cleaned.is_empty() {
-        "certificate".into()
-    } else {
-        cleaned
-    }
-}
-
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("pdf.partial");
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn civil_dates() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(20_786), (2026, 11, 29));
-    }
-
-    #[test]
-    fn file_names_are_sanitized() {
-        assert_eq!(sanitize_file_name("Jane Doe"), "Jane-Doe");
-        assert_eq!(sanitize_file_name("a/b:c"), "a_b_c");
-        assert_eq!(sanitize_file_name("  "), "certificate");
     }
 }

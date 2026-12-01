@@ -12,16 +12,33 @@ serde = { version = "1", features = ["derive"] }
 egui = "0.37"
 pdfium-render = "0.9.6"
 rfd = "0.18.0"
-signer-core = { version = "0.2.0", path = "../signer-core" }
+signer-core = { version = "0.3.0", path = "../signer-core" }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+lopdf = { version = "0.39", optional = true }
+egui_kittest = { version = "0.37", features = ["eframe", "wgpu"], optional = true }
+egui_material_icons = { version = "0.9", features = ["outline", "filled"] }
+iana-time-zone = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 [features]
 # Scripted scenarios used to capture the README screenshots.
-screenshots = ["dep:image"]
+screenshots = ["dep:image", "dep:lopdf", "dep:egui_kittest"]
+
+[lib]
+name = "signer_gui"
+path = "src/lib.rs"
 
 [[bin]]
 name = "pdf-signer-gui"
 path = "src/main.rs"
+
+# Renders scripted scenarios headlessly (README screenshots).
+[[bin]]
+name = "pdf-signer-shots"
+path = "src/bin/shots.rs"
+required-features = ["screenshots"]
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

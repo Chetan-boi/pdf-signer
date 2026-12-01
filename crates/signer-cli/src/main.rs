@@ -108,8 +108,8 @@ struct SignArgs {
     /// Mobile number shown in the box
     #[arg(long)]
     mobile: Option<String>,
-    /// Box design: classic, minimal, stamp, logo-watermark or logo-side
-    #[arg(long, default_value = "classic")]
+    /// Box design: standard, classic, minimal, stamp, logo-watermark or logo-side
+    #[arg(long, default_value = "standard")]
     style: AppearancePreset,
     /// Logo image (PNG, JPEG or TIFF) for the logo styles
     #[arg(long, value_name = "IMAGE")]
@@ -120,6 +120,12 @@ struct SignArgs {
     /// Do not certify an unsigned document; add an approval signature instead
     #[arg(long)]
     no_certify: bool,
+    /// When certifying, lock the document: no further changes or signatures (DocMDP P=1)
+    #[arg(long, conflicts_with = "no_certify")]
+    lock: bool,
+    /// Show the date in the box in local time with UTC offset instead of UTC
+    #[arg(long)]
+    local_time: bool,
 }
 
 #[derive(Args)]
@@ -268,6 +274,8 @@ fn sign(a: SignArgs) -> Result<()> {
         } else {
             CertifyMode::Auto
         },
+        docmdp_permission: if a.lock { 1 } else { 2 },
+        local_time: a.local_time,
         field_name: a.field,
         signing_time: None,
     };

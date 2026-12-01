@@ -16,6 +16,8 @@ struct Writer {
     pages: Vec<String>,
     cur: String,
     y: f64,
+    /// (title, page index, y) of each heading, for the document outline.
+    headings: Vec<(String, usize, f64)>,
 }
 
 impl Writer {
@@ -24,6 +26,7 @@ impl Writer {
             pages: Vec::new(),
             cur: String::new(),
             y: PAGE_H - 72.0,
+            headings: Vec::new(),
         }
     }
 
@@ -71,6 +74,8 @@ impl Writer {
     fn heading(&mut self, s: &str) {
         self.ensure(40.0);
         self.y -= 8.0;
+        self.headings
+            .push((s.to_string(), self.pages.len(), self.y + 16.0));
         self.text("F2", 12.0, LEFT, "0.10 0.165 0.34", s);
         self.y -= 6.0;
         self.rule(0.87, 0.89, 0.93, 0.6);
@@ -213,7 +218,7 @@ fn main() {
     doc.objects.insert(
         pages_id,
         Object::Dictionary(dictionary! {
-            "Type" => "Pages", "Kids" => kids, "Count" => count, "Resources" => res,
+            "Type" => "Pages", "Kids" => kids.clone(), "Count" => count, "Resources" => res,
             "MediaBox" => vec![0.into(), 0.into(), Object::Real(PAGE_W as f32), Object::Real(PAGE_H as f32)],
         }),
     );
@@ -221,7 +226,35 @@ fn main() {
         "Title" => Object::string_literal("Master Services Agreement"),
         "Producer" => Object::string_literal("pdf-signer sample generator"),
     });
-    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    // Document outline (bookmarks): one entry per heading.
+    let outlines_id = doc.new_object_id();
+    let item_ids: Vec<lopdf::ObjectId> = w.headings.iter().map(|_| doc.new_object_id()).collect();
+    for (i, (title, page, y)) in w.headings.iter().enumerate() {
+        let mut item = dictionary! {
+            "Title" => Object::string_literal(title.as_str()),
+            "Parent" => outlines_id,
+            "Dest" => vec![kids[*page].clone(), "XYZ".into(), Object::Integer(0), Object::Real(*y as f32), Object::Null],
+        };
+        if i > 0 {
+            item.set("Prev", item_ids[i - 1]);
+        }
+        if i + 1 < item_ids.len() {
+            item.set("Next", item_ids[i + 1]);
+        }
+        doc.objects.insert(item_ids[i], Object::Dictionary(item));
+    }
+    doc.objects.insert(
+        outlines_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Outlines",
+            "First" => *item_ids.first().expect("headings"),
+            "Last" => *item_ids.last().expect("headings"),
+            "Count" => item_ids.len() as i64,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => pages_id, "Outlines" => outlines_id, "PageMode" => "UseOutlines",
+    });
     doc.trailer.set("Root", catalog);
     doc.trailer.set("Info", info);
     doc.save(&out).expect("write PDF");

@@ -71,8 +71,104 @@ pub struct SignatureInfo {
     /// End offset of the signed revision.
     pub revision_end: usize,
     pub sub_filter: String,
+    /// Zero-based pages whose content differs between this signature's
+    /// revision and the final file (the "tamper locator").
+    pub changed_pages: Vec<u32>,
+    /// Details of the signing certificate, when it could be read.
+    pub certificate: Option<CertificateDetails>,
     /// Human-readable details, problems first.
     pub notes: Vec<String>,
+}
+
+/// Human-readable details of a signing certificate.
+#[derive(Debug, Clone, Default)]
+pub struct CertificateDetails {
+    pub subject: String,
+    pub issuer: String,
+    /// Serial number as colon-separated hex.
+    pub serial: String,
+    pub not_before: String,
+    pub not_after: String,
+    /// SHA-256 of the DER certificate, colon-separated hex.
+    pub sha256_fingerprint: String,
+    /// e.g. "RSA 2048-bit" or "ECDSA P-256".
+    pub public_key: String,
+    /// e.g. "SHA-256 with RSA".
+    pub signature_algorithm: String,
+    /// The DER encoding, for exporting the certificate.
+    pub der: Vec<u8>,
+}
+
+impl CertificateDetails {
+    /// Parse a DER certificate. `sig_alg_oid` is the CMS signature algorithm.
+    pub fn from_der(der: &[u8], sig_alg_oid: Option<&str>) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        let cert = x509_cert::Certificate::from_der(der).ok()?;
+        let tbs = &cert.tbs_certificate;
+        let hex = |b: &[u8]| {
+            b.iter()
+                .map(|x| format!("{x:02X}"))
+                .collect::<Vec<_>>()
+                .join(":")
+        };
+        let time = |t: &x509_cert::time::Time| {
+            chrono::DateTime::<chrono::Utc>::from(t.to_system_time())
+                .format("%Y-%m-%d %H:%M:%S UTC")
+                .to_string()
+        };
+        let spki = &tbs.subject_public_key_info;
+        let key_oid = spki.algorithm.oid.to_string();
+        let public_key = match key_oid.as_str() {
+            "1.2.840.113549.1.1.1" => {
+                // Modulus size from the DER RSAPublicKey: good enough for display.
+                let bits = spki.subject_public_key.raw_bytes().len().saturating_sub(14) * 8;
+                let nominal = [1024usize, 2048, 3072, 4096, 8192]
+                    .into_iter()
+                    .min_by_key(|n: &usize| n.abs_diff(bits))
+                    .unwrap_or(bits);
+                format!("RSA {nominal}-bit")
+            }
+            "1.2.840.10045.2.1" => {
+                let curve = spki
+                    .algorithm
+                    .parameters
+                    .as_ref()
+                    .and_then(|p| p.decode_as::<der::asn1::ObjectIdentifier>().ok())
+                    .map(|o| o.to_string());
+                match curve.as_deref() {
+                    Some("1.2.840.10045.3.1.7") => "ECDSA P-256".into(),
+                    Some("1.3.132.0.34") => "ECDSA P-384".into(),
+                    Some("1.3.132.0.35") => "ECDSA P-521".into(),
+                    _ => "ECDSA".into(),
+                }
+            }
+            "1.3.101.112" => "Ed25519".into(),
+            other => other.to_string(),
+        };
+        let signature_algorithm = match sig_alg_oid.unwrap_or_default() {
+            "1.2.840.113549.1.1.11" => "SHA-256 with RSA".into(),
+            "1.2.840.113549.1.1.12" => "SHA-384 with RSA".into(),
+            "1.2.840.113549.1.1.13" => "SHA-512 with RSA".into(),
+            "1.2.840.113549.1.1.10" => "RSASSA-PSS".into(),
+            "1.2.840.113549.1.1.1" => "RSA (PKCS #1 v1.5)".into(),
+            "1.2.840.10045.4.3.2" => "ECDSA with SHA-256".into(),
+            "1.2.840.10045.4.3.3" => "ECDSA with SHA-384".into(),
+            "1.2.840.10045.4.3.4" => "ECDSA with SHA-512".into(),
+            "" => "unknown".into(),
+            other => other.to_string(),
+        };
+        Some(Self {
+            subject: tbs.subject.to_string(),
+            issuer: tbs.issuer.to_string(),
+            serial: hex(tbs.serial_number.as_bytes()),
+            not_before: time(&tbs.validity.not_before),
+            not_after: time(&tbs.validity.not_after),
+            sha256_fingerprint: hex(&Sha256::digest(der)),
+            public_key,
+            signature_algorithm,
+            der: der.to_vec(),
+        })
+    }
 }
 
 /// Verification result for a whole document.
@@ -206,12 +302,28 @@ fn assess(
     let certification = field.and_then(|f| f.docmdp);
     let covers_whole_document = revision_end >= effective_len;
     let mut content_modified_after = false;
+    let mut changed_pages = Vec::new();
     if revision_end <= pdf.len() && !covers_whole_document {
         match Document::load_mem(&pdf[..revision_end]) {
             Ok(rev) => {
-                if pdfinfo::content_fingerprint(&rev) != final_fp {
+                let rev_fp = pdfinfo::content_fingerprint(&rev);
+                if rev_fp != final_fp {
                     content_modified_after = true;
-                    notes.push("Page content was changed after this signature was applied.".into());
+                    changed_pages = (0..final_fp.len().max(rev_fp.len()))
+                        .filter(|&i| rev_fp.get(i) != final_fp.get(i))
+                        .filter(|&i| i < final_fp.len())
+                        .map(|i| i as u32)
+                        .collect();
+                    let pages = changed_pages
+                        .iter()
+                        .map(|p| (p + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    notes.push(if rev_fp.len() != final_fp.len() {
+                        format!("Pages were added or removed after this signature was applied (now {} pages, signed {}).", final_fp.len(), rev_fp.len())
+                    } else {
+                        format!("Page content was changed after this signature was applied (page {pages}).")
+                    });
                 }
                 if certification == Some(1) {
                     notes.push("The document was changed although the certification allows no changes (DocMDP P=1).".into());
@@ -285,6 +397,11 @@ fn assess(
         self_signed,
         revision_end,
         sub_filter: format!("{:?}", ext.signature_type),
+        changed_pages,
+        certificate: res
+            .signer_cert_der
+            .as_deref()
+            .and_then(|d| CertificateDetails::from_der(d, res.signature_algorithm_oid.as_deref())),
         notes,
     }
 }

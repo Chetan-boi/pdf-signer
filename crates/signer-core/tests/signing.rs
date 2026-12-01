@@ -369,3 +369,60 @@ fn appearance_date_has_milliseconds() {
     });
     assert!(found, "appearance stream shows the milliseconds");
 }
+
+#[test]
+fn standard_style_is_default_and_lock_option_certifies_with_p1() {
+    assert_eq!(AppearancePreset::default(), AppearancePreset::Standard);
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::Rsa2048, "pw");
+    let (_, bob) = identity("Bob", KeyAlgorithm::EcdsaP256, "pw");
+    let req = SignRequest {
+        docmdp_permission: 1,
+        local_time: true,
+        ..visible(0, "Final")
+    };
+    let out = sign_pdf(&pdf, &alice, &req).unwrap();
+    let report = verify_pdf(&out.pdf).unwrap();
+    assert_eq!(report.docmdp_permission, Some(1));
+    assert_eq!(report.signatures[0].certification, Some(1));
+    assert!(report.all_valid());
+    // A locked document refuses further signatures.
+    assert!(matches!(
+        sign_pdf(&out.pdf, &bob, &visible(1, "x")).unwrap_err(),
+        SignerError::DocumentLocked
+    ));
+}
+
+#[test]
+fn certificate_details_and_changed_pages_are_reported() {
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::Rsa2048, "pw");
+    let signed = sign_pdf(&pdf, &alice, &visible(0, "Author")).unwrap().pdf;
+    let report = verify_pdf(&signed).unwrap();
+    let cert = report.signatures[0]
+        .certificate
+        .as_ref()
+        .expect("certificate details");
+    assert!(cert.subject.contains("CN=Alice Example"));
+    assert_eq!(cert.public_key, "RSA 2048-bit");
+    assert_eq!(cert.signature_algorithm, "SHA-256 with RSA");
+    assert_eq!(cert.sha256_fingerprint.len(), 32 * 3 - 1);
+    assert!(report.signatures[0].changed_pages.is_empty());
+
+    // Replace page 1's content in an unsigned revision: only page 1 is flagged.
+    let doc = lopdf::Document::load_mem(&signed).unwrap();
+    let page_id = *doc.get_pages().get(&1).unwrap();
+    let content_id = doc.get_page_contents(page_id)[0];
+    let mut objects = std::collections::BTreeMap::new();
+    objects.insert(
+        content_id,
+        lopdf::Object::Stream(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            b"BT ET".to_vec(),
+        )),
+    );
+    let mut forged = signed.clone();
+    forged.extend(append_unsigned_update(&signed, &doc, &objects));
+    let report = verify_pdf(&forged).unwrap();
+    assert_eq!(report.signatures[0].changed_pages, vec![0]);
+}

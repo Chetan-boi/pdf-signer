@@ -62,8 +62,11 @@ impl AppearanceText {
 /// logo presets draw an image supplied at signing time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum AppearancePreset {
-    /// Light panel with an accent bar.
+    /// Adobe Acrobat's "Standard Text" look: the name large on the left and
+    /// the details on the right, drawn directly on the page without a frame.
     #[default]
+    Standard,
+    /// Light panel with an accent bar.
     Classic,
     /// White panel with a hairline border.
     Minimal,
@@ -76,7 +79,8 @@ pub enum AppearancePreset {
 }
 
 impl AppearancePreset {
-    pub const ALL: [AppearancePreset; 5] = [
+    pub const ALL: [AppearancePreset; 6] = [
+        Self::Standard,
         Self::Classic,
         Self::Minimal,
         Self::Stamp,
@@ -86,6 +90,7 @@ impl AppearancePreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Standard => "Standard",
             Self::Classic => "Classic",
             Self::Minimal => "Minimal",
             Self::Stamp => "Stamp",
@@ -97,6 +102,7 @@ impl AppearancePreset {
     /// Identifier used on the command line and in settings.
     pub fn id(self) -> &'static str {
         match self {
+            Self::Standard => "standard",
             Self::Classic => "classic",
             Self::Minimal => "minimal",
             Self::Stamp => "stamp",
@@ -332,6 +338,60 @@ pub fn compose(
     };
 
     match preset {
+        AppearancePreset::Standard => {
+            const INK: Rgb = [0.0, 0.0, 0.0];
+            let display = non_empty(&text.name)
+                .unwrap_or(text.signer_cn.trim())
+                .to_string();
+            let details: Vec<String> = lines
+                .iter()
+                .filter(|l| !l.starts_with("Name: "))
+                .cloned()
+                .collect();
+            if width / height >= 2.0 {
+                // Side by side, as Acrobat does for wide boxes.
+                let col = width * 0.46;
+                s.extend(fit_name(
+                    pad,
+                    pad,
+                    col - pad * 1.5,
+                    height - 2.0 * pad,
+                    &display,
+                    INK,
+                ));
+                let left = col + pad * 0.5;
+                s.extend(fit_text(
+                    left,
+                    pad,
+                    width - left - pad,
+                    height - 2.0 * pad,
+                    &details,
+                    false,
+                    INK,
+                    INK,
+                ));
+            } else {
+                let name_h = (height - 2.0 * pad) * 0.42;
+                s.extend(fit_name(
+                    pad,
+                    height - pad - name_h,
+                    width - 2.0 * pad,
+                    name_h,
+                    &display,
+                    INK,
+                ));
+                s.extend(fit_text(
+                    pad,
+                    pad,
+                    width - 2.0 * pad,
+                    height - 2.0 * pad - name_h - pad * 0.5,
+                    &details,
+                    false,
+                    INK,
+                    INK,
+                ));
+            }
+        }
         AppearancePreset::Classic => {
             let accent_w = (width * 0.012).clamp(1.0, 3.5);
             s.push(frame([0.965, 0.973, 0.992], BORDER, border_w, 0.0));
@@ -465,6 +525,47 @@ fn fit_aspect(max_w: f64, max_h: f64, aspect: f64) -> (f64, f64) {
     } else {
         (max_w, max_w / aspect)
     }
+}
+
+/// Draw `name` as large as fits in `(x, y, w, h)`, on one line or split over
+/// two, vertically centred (the large name of the Standard style).
+fn fit_name(x: f64, y: f64, w: f64, h: f64, name: &str, color: Rgb) -> Vec<Shape> {
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let one = (h / (CAP + DESC)).min(w / text_width(name, false).max(1e-9));
+    // Best split into two lines at a space, if any.
+    let two = name
+        .char_indices()
+        .filter(|(_, c)| *c == ' ')
+        .map(|(i, _)| {
+            let (a, b) = (name[..i].trim(), name[i..].trim());
+            let widest = text_width(a, false).max(text_width(b, false)).max(1e-9);
+            (
+                (h / (CAP + DESC + LEADING)).min(w / widest),
+                vec![a.to_string(), b.to_string()],
+            )
+        })
+        .max_by(|p, q| p.0.total_cmp(&q.0));
+    let (size, lines) = match two {
+        Some((size2, l)) if size2 > one * 1.15 => (size2, l),
+        _ => (one, vec![name.to_string()]),
+    };
+    let size = size.clamp(3.0, 36.0);
+    let n = lines.len() as f64;
+    let line_h = size * LEADING;
+    let block_h = size * (CAP + DESC) + line_h * (n - 1.0);
+    let first = y + (h - block_h) / 2.0 + block_h - size * CAP;
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| Shape::Text {
+            x,
+            y: first - line_h * i as f64,
+            size,
+            bold: false,
+            color,
+            text: fit_line(&l, false, w / size),
+        })
+        .collect()
 }
 
 /// Size `lines` to fill the area `(x, y, w, h)` and centre them vertically.

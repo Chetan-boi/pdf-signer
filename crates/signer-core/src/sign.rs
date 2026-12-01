@@ -56,6 +56,12 @@ pub struct SignRequest {
     /// Logo drawn by the logo presets.
     pub logo: Option<LogoImage>,
     pub certify: CertifyMode,
+    /// DocMDP permission when this signature certifies the document:
+    /// 1 = no changes (locks the document), 2 = form filling and signing
+    /// (default), 3 = also annotations. `0` means the default.
+    pub docmdp_permission: u8,
+    /// Show the date in the box in local time with its UTC offset instead of UTC.
+    pub local_time: bool,
     /// Field name; defaults to the first free `SignatureN`.
     pub field_name: Option<String>,
     /// Signing time; defaults to now. Exposed for reproducible tests.
@@ -67,7 +73,7 @@ pub struct SignRequest {
 pub struct SignOutcome {
     /// The complete signed file: original bytes followed by the new revision.
     pub pdf: Vec<u8>,
-    /// True if this signature certified the document (DocMDP P=2).
+    /// True if this signature certified the document (DocMDP).
     pub certified: bool,
     pub field_name: String,
     pub signing_time: DateTime<Utc>,
@@ -143,7 +149,23 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
 
     let signing_time = req.signing_time.unwrap_or_else(Utc::now);
     // ISO-8601 with milliseconds for the visible box; /M carries whole seconds.
-    let date_iso = signing_time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let date_iso = if req.local_time {
+        signing_time
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%dT%H:%M:%S%.3f%:z")
+            .to_string()
+    } else {
+        signing_time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    };
+    let permission = match req.docmdp_permission {
+        0 => DOCMDP_PERMISSION,
+        p @ 1..=3 => i64::from(p),
+        p => {
+            return Err(SignerError::Signing(format!(
+                "invalid DocMDP permission {p} (use 1, 2 or 3)"
+            )))
+        }
+    };
     if rect.is_some() && req.preset.needs_logo() && req.logo.is_none() {
         return Err(SignerError::Signing(format!(
             "the \"{}\" style needs a logo image",
@@ -375,7 +397,7 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
     if certify {
         let mut tp = Dictionary::new();
         tp.set("Type", Object::Name(b"TransformParams".to_vec()));
-        tp.set("P", Object::Integer(DOCMDP_PERMISSION));
+        tp.set("P", Object::Integer(permission));
         tp.set("V", Object::Name(b"1.2".to_vec()));
         let mut sigref = Dictionary::new();
         sigref.set("Type", Object::Name(b"SigRef".to_vec()));

@@ -1,27 +1,29 @@
 //! Scripted scenarios for reproducible screenshots.
 //!
-//! Compiled only with `--features screenshots`. Every step goes through the
-//! same methods the buttons call (open, unlock, sign, select), then the window
+//! Compiled only with `--features screenshots`. Each step calls the same
+//! methods the UI uses (open, unlock, sign, search, select), then the window
 //! is captured with egui's own screenshot command and the app exits.
 //!
-//! Environment variables:
-//! * `SCN_OUT`       PNG to write (required to enable the scenario)
-//! * `SCN_PDF`       PDF to open
-//! * `SCN_P12`, `SCN_PASSWORD`  certificate to load and unlock
-//! * `SCN_REASON`, `SCN_LOCATION`, `SCN_NAME`, `SCN_EMAIL`, `SCN_MOBILE`
-//! * `SCN_PRESET`    appearance preset id; `SCN_LOGO` logo image path or `none`
-//! * `SCN_PLACE`     `page,x,y,w,h` (1-based page, PDF points)
-//! * `SCN_SIGN_TO`   sign with the placement and save to this path, then reload
-//! * `SCN_SELECT`    1-based signature to select
-//! * `SCN_PAGE`      1-based page to scroll to
-//! * `SCN_KEYGEN`    open the "Generate Test Cert" dialog with sample values
-//! * `SCN_BAD_PASSWORD`  try to unlock with a wrong password (shows the error popup)
+//! Environment variables (all optional except `SCN_OUT`):
+//! `SCN_OUT` PNG path; `SCN_PDF` comma-separated PDFs to open in tabs;
+//! `SCN_RECENT` comma-separated PDFs for the recent list; `SCN_HOME` show Home;
+//! `SCN_ID` + `SCN_PASSWORD` digital ID to add and unlock; `SCN_NAME`,
+//! `SCN_EMAIL`, `SCN_MOBILE`, `SCN_REASON`, `SCN_LOCATION`; `SCN_PRESET`;
+//! `SCN_LOGO` (path or `none`); `SCN_PLACE` = `page,x,y,w,h` (opens the sign
+//! dialog); `SCN_SIGN_TO` sign to this path; `SCN_LOCK`; `SCN_LOCAL_TIME`;
+//! `SCN_NAV` (pages, bookmarks, signatures, none); `SCN_SELECT` signature;
+//! `SCN_PAGE`; `SCN_SEARCH`; `SCN_TEXT` = `page,from,to`; `SCN_ZOOM` percent;
+//! `SCN_DARK`; `SCN_NIGHT`; `SCN_PROPS`; `SCN_SIGPROPS`; `SCN_KEYGEN`;
+//! `SCN_BAD_PASSWORD`; `SCN_REVISION`; `SCN_PLACING`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use super::{KeygenForm, Placement, SignerApp};
+use super::{App, IdEntry, RecentFile};
+use crate::dialogs::KeygenForm;
+use crate::sign_dialog::SignDialog;
+use crate::viewer::{Nav, Placement, Selection};
 
 pub struct Scenario {
     out: PathBuf,
@@ -46,20 +48,58 @@ fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-fn setup(app: &mut SignerApp) {
-    if let Some(p) = var("SCN_PDF") {
-        app.open_path(p.into());
+fn nums(v: &str) -> Vec<f64> {
+    v.split(',').filter_map(|x| x.trim().parse().ok()).collect()
+}
+
+fn setup(app: &mut App, ctx: &egui::Context) {
+    app.settings.dark = var("SCN_DARK").is_some();
+    app.settings.night = var("SCN_NIGHT").is_some();
+    app.settings.local_time = var("SCN_LOCAL_TIME").is_some();
+    for (i, p) in var("SCN_RECENT")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .enumerate()
+    {
+        let path = PathBuf::from(p);
+        let pages = lopdf::Document::load(&path)
+            .map(|d| d.get_pages().len())
+            .unwrap_or(0);
+        app.settings.recent.push(RecentFile {
+            path,
+            opened: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+                - 3600 * (i as u64 * 7 + 1),
+            page: i % 2,
+            pages,
+        });
     }
-    if let Some(p12) = var("SCN_P12") {
-        app.p12_bytes = std::fs::read(&p12).ok();
-        app.p12_path = Some(p12.into());
-        app.password = var("SCN_PASSWORD").unwrap_or_default();
-        app.unlock(true);
+    if let Some(list) = var("SCN_PDF") {
+        for p in list.split(',') {
+            app.open_path(p.into());
+        }
+    }
+    if let Some(id) = var("SCN_ID") {
+        let path = PathBuf::from(id);
+        app.settings.digital_ids.push(IdEntry {
+            path: path.clone(),
+            cn: None,
+            org: None,
+            expires: None,
+        });
+        app.settings.last_id = Some(path.clone());
+        let pw = var("SCN_PASSWORD").unwrap_or_default();
+        let _ = app.unlock_id(&path, &pw);
     }
     for (key, field) in [
-        ("SCN_NAME", &mut app.name),
-        ("SCN_EMAIL", &mut app.email),
-        ("SCN_MOBILE", &mut app.mobile),
+        ("SCN_NAME", &mut app.settings.name),
+        ("SCN_EMAIL", &mut app.settings.email),
+        ("SCN_MOBILE", &mut app.settings.mobile),
+        ("SCN_REASON", &mut app.settings.reason),
+        ("SCN_LOCATION", &mut app.settings.location),
     ] {
         if let Some(v) = var(key) {
             *field = v;
@@ -75,34 +115,93 @@ fn setup(app: &mut SignerApp) {
         }
         None => {}
     }
-    if let Some(r) = var("SCN_REASON") {
-        app.reason = r;
-    }
-    if let Some(l) = var("SCN_LOCATION") {
-        app.location = l;
-    }
-    if let Some(p) = var("SCN_PLACE") {
-        let v: Vec<f64> = p.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-        if v.len() == 5 {
-            app.placement = Some(Placement {
-                page: v[0] as usize - 1,
-                rect: [v[1], v[2], v[1] + v[3], v[2] + v[4]],
-            });
+    if let Some(z) = var("SCN_ZOOM").and_then(|z| z.parse::<f32>().ok()) {
+        if let Some(t) = app.tab_mut() {
+            t.set_zoom(z / 100.0);
         }
     }
-    if let Some(out) = var("SCN_SIGN_TO") {
-        if let Some(p) = app.placement {
-            let rect = signer_core::SignatureRect {
-                x: p.rect[0],
-                y: p.rect[1],
-                width: p.rect[2] - p.rect[0],
-                height: p.rect[3] - p.rect[1],
+    if let Some(n) = var("SCN_NAV") {
+        if let Some(t) = app.tab_mut() {
+            t.nav = match n.as_str() {
+                "pages" => Some(Nav::Pages),
+                "bookmarks" => Some(Nav::Bookmarks),
+                "signatures" => Some(Nav::Signatures),
+                _ => None,
             };
-            app.sign_to(out.into(), p.page, Some(rect));
         }
     }
     if let Some(i) = var("SCN_SELECT").and_then(|v| v.parse::<usize>().ok()) {
-        app.selected_sig = Some(i - 1);
+        if let Some(t) = app.tab_mut() {
+            t.selected_sig = Some(i - 1);
+        }
+    }
+    if let Some(q) = var("SCN_SEARCH") {
+        if let Some(t) = app.tab_mut() {
+            t.search.open = true;
+            t.search.query = q;
+            t.search_reset();
+        }
+    }
+    if let Some(v) = var("SCN_TEXT") {
+        let n = nums(&v);
+        if n.len() == 3 {
+            if let Some(t) = app.tab_mut() {
+                t.selection = Some(Selection {
+                    page: n[0] as usize - 1,
+                    anchor: n[1] as usize,
+                    head: n[2] as usize,
+                });
+            }
+        }
+    }
+    if var("SCN_PLACING").is_some() {
+        app.start_signing(ctx, false);
+    }
+    if let Some(v) = var("SCN_PLACE") {
+        let n = nums(&v);
+        if n.len() == 5 {
+            let p = Placement {
+                page: n[0] as usize - 1,
+                rect: [n[1], n[2], n[1] + n[3], n[2] + n[4]],
+            };
+            let lock = var("SCN_LOCK").is_some();
+            if let Some(out) = var("SCN_SIGN_TO") {
+                let id = app.tab().map(|t| t.id).unwrap_or(0);
+                app.sign_to(ctx, id, out.into(), Some(p), lock);
+            } else {
+                let id = {
+                    let Some(t) = app.tab_mut() else { return };
+                    t.pending = Some(p);
+                    t.id
+                };
+                let mut d = SignDialog::new(app, id, Some(p));
+                d.lock = lock;
+                app.sign_dialog = Some(d);
+            }
+        }
+    }
+    if var("SCN_BAD_PASSWORD").is_some() {
+        let id = app.tab().map(|t| t.id).unwrap_or(0);
+        let mut d = SignDialog::new(app, id, app.tab().and_then(|t| t.pending));
+        d.password = "not-the-password".into();
+        app.sign_dialog = Some(d);
+        if let Some(path) = app.settings.last_id.clone() {
+            app.unlocked.remove(&path);
+            if let Err(e) = app.unlock_id(&path, "not-the-password") {
+                if let Some(d) = &mut app.sign_dialog {
+                    d.error = Some(e);
+                }
+            }
+        }
+    }
+    if let Some(i) = var("SCN_REVISION").and_then(|v| v.parse::<usize>().ok()) {
+        app.view_revision(i - 1);
+    }
+    if var("SCN_PROPS").is_some() {
+        app.properties = true;
+    }
+    if let Some(i) = var("SCN_SIGPROPS").and_then(|v| v.parse::<usize>().ok()) {
+        app.sig_properties = Some(i - 1);
     }
     if var("SCN_KEYGEN").is_some() {
         app.keygen = Some(KeygenForm {
@@ -115,38 +214,40 @@ fn setup(app: &mut SignerApp) {
             ..Default::default()
         });
     }
-    if var("SCN_BAD_PASSWORD").is_some() {
-        app.password = "not-the-password".into();
-        app.identity = None;
-        app.unlock(true);
+    if var("SCN_HOME").is_some() {
+        app.active = None;
     }
 }
 
-pub fn drive(app: &mut SignerApp, ctx: &egui::Context) {
+pub fn drive(app: &mut App, ctx: &egui::Context) {
     let Some(sc) = app.scenario.as_mut() else {
         return;
     };
     sc.frame += 1;
     let frame = sc.frame;
+
     if sc.done.load(Ordering::SeqCst) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         return;
     }
     if frame == 3 {
-        setup(app);
+        setup(app, ctx);
     }
-    if let (Some(y), 8) = (
-        var("SCN_SIDEBAR_SCROLL").and_then(|v| v.parse::<f32>().ok()),
-        frame,
-    ) {
-        app.sidebar_scroll = Some(y);
-    }
-    if let (Some(page), 6) = (var("SCN_PAGE").and_then(|v| v.parse::<usize>().ok()), frame) {
-        app.scroll_to = Some(app.page_offset(page - 1));
+    if frame == 8 {
+        if let Some(page) = var("SCN_PAGE").and_then(|v| v.parse::<usize>().ok()) {
+            if let Some(t) = app.tab_mut() {
+                t.go_to_page(page - 1);
+            }
+        }
     }
     let sc = app.scenario.as_mut().expect("checked above");
-    // Give PDFium a few frames to rasterise the visible pages first.
-    if frame >= 40 && !sc.requested {
+    if var("SCN_HEADLESS").is_some() {
+        // The headless renderer captures the frame itself.
+        ctx.request_repaint();
+        return;
+    }
+    // Give PDFium time to rasterise visible pages and thumbnails first.
+    if frame >= 60 && !sc.requested {
         sc.requested = true;
         let out = sc.out.clone();
         let done = sc.done.clone();
