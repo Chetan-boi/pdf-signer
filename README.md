@@ -216,8 +216,8 @@ issued by a certificate authority. *Sign > Export Verification Report* saves a s
 | Classic | Light panel with an accent bar on the left. |
 | Minimal | White panel with a hairline border and a centred text block. |
 | Stamp | Centred text inside a rounded double border. |
-| Logo watermark | The logo, faded to 10 % opacity and centred, behind a centred text block. |
-| Logo side | The logo in a column on the left, a divider, and the text on the right. |
+| Logo watermark | The logo, large and faint (6 % opacity), behind a centred text block. |
+| Logo side | The logo in a column on the left, a divider, and the text on the right; in square and tall boxes the logo sits above the text. |
 
 Every style shows `Digitally signed by <CN>`, then any of *Name* (when it differs from the certificate
 name), *Email*, *Mobile*, the *Date* with milliseconds (`2026-12-01T17:01:30.032Z`, or with the local UTC

@@ -35,26 +35,33 @@ fn non_empty(v: &Option<String>) -> Option<&str> {
 }
 
 impl AppearanceText {
-    /// The lines in display order. The first is the title.
-    pub fn lines(&self) -> Vec<String> {
-        let mut v = vec![format!("Digitally signed by {}", self.signer_cn)];
+    /// The detail rows as `(label, value)`, in display order.
+    pub fn rows(&self) -> Vec<(&'static str, &str)> {
+        let mut v = Vec::new();
         if let Some(n) = non_empty(&self.name).filter(|n| *n != self.signer_cn.trim()) {
-            v.push(format!("Name: {n}"));
+            v.push(("Name", n));
         }
         if let Some(e) = non_empty(&self.email) {
-            v.push(format!("Email: {e}"));
+            v.push(("Email", e));
         }
         if let Some(m) = non_empty(&self.mobile) {
-            v.push(format!("Mobile: {m}"));
+            v.push(("Mobile", m));
         }
-        v.push(format!("Date: {}", self.date_iso));
+        v.push(("Date", self.date_iso.as_str()));
         if let Some(r) = non_empty(&self.reason) {
-            v.push(format!("Reason: {r}"));
+            v.push(("Reason", r));
         }
         if let Some(l) = non_empty(&self.location) {
-            v.push(format!("Location: {l}"));
+            v.push(("Location", l));
         }
         v
+    }
+
+    /// The same information as plain lines. The first is the title.
+    pub fn lines(&self) -> Vec<String> {
+        std::iter::once(format!("{CAPTION} {}", self.signer_cn))
+            .chain(self.rows().into_iter().map(|(k, v)| format!("{k}: {v}")))
+            .collect()
     }
 }
 
@@ -72,9 +79,10 @@ pub enum AppearancePreset {
     Minimal,
     /// Centered text inside a double border.
     Stamp,
-    /// The logo, faded and centred, behind a centred text block.
+    /// The logo, large and faint, behind a centred text block.
     LogoWatermark,
-    /// The logo in a column on the left, text on the right.
+    /// The logo in a column on the left, text on the right; in square and
+    /// tall boxes the logo sits above the text.
     LogoSide,
 }
 
@@ -304,9 +312,14 @@ const ACCENT: Rgb = [0.165, 0.290, 0.612];
 const BORDER: Rgb = [0.239, 0.353, 0.643];
 const TITLE: Rgb = [0.102, 0.165, 0.341];
 const BODY: Rgb = [0.20, 0.22, 0.27];
+const LABEL: Rgb = [0.40, 0.43, 0.50];
 const MUTED_BORDER: Rgb = [0.74, 0.76, 0.80];
 const WHITE: Rgb = [1.0, 1.0, 1.0];
 const LEADING: f64 = 1.25;
+/// Opacity of the logo behind the text in the watermark style.
+const WATERMARK_OPACITY: f64 = 0.06;
+/// Caption above (or in front of) the signer's name.
+const CAPTION: &str = "Digitally signed by";
 /// Cap height and descender of Helvetica, in ems.
 const CAP: f64 = 0.72;
 const DESC: f64 = 0.21;
@@ -322,9 +335,17 @@ pub fn compose(
     preset: AppearancePreset,
     logo_aspect: Option<f64>,
 ) -> Vec<Shape> {
-    let lines = text.lines();
     let short = width.min(height);
-    let pad = (short * 0.08).clamp(1.5, 8.0);
+    // The Standard style hugs the box as Acrobat does; the framed styles keep
+    // a margin that grows with the box.
+    let pad = (short * 0.08).clamp(
+        1.5,
+        if preset == AppearancePreset::Standard {
+            8.0
+        } else {
+            28.0
+        },
+    );
     let border_w = (short * 0.01).clamp(0.5, 1.0);
     let mut s = Vec::new();
     let frame = |fill: Rgb, stroke: Rgb, w: f64, radius: f64| Shape::Rect {
@@ -336,6 +357,12 @@ pub fn compose(
         fill: Some(fill),
         stroke: Some((stroke, w)),
     };
+    let ink = Ink {
+        name: TITLE,
+        label: LABEL,
+        value: BODY,
+        rule: MUTED_BORDER,
+    };
 
     match preset {
         AppearancePreset::Standard => {
@@ -343,10 +370,10 @@ pub fn compose(
             let display = non_empty(&text.name)
                 .unwrap_or(text.signer_cn.trim())
                 .to_string();
-            let details: Vec<String> = lines
-                .iter()
+            let details: Vec<String> = text
+                .lines()
+                .into_iter()
                 .filter(|l| !l.starts_with("Name: "))
-                .cloned()
                 .collect();
             if width / height >= 2.0 {
                 // Side by side, as Acrobat does for wide boxes.
@@ -366,8 +393,6 @@ pub fn compose(
                     width - left - pad,
                     height - 2.0 * pad,
                     &details,
-                    Align::Left,
-                    INK,
                     INK,
                 ));
             } else {
@@ -386,8 +411,6 @@ pub fn compose(
                     width - 2.0 * pad,
                     height - 2.0 * pad - name_h - pad * 0.5,
                     &details,
-                    Align::Left,
-                    INK,
                     INK,
                 ));
             }
@@ -404,29 +427,35 @@ pub fn compose(
                 fill: Some(ACCENT),
                 stroke: None,
             });
-            let left = accent_w + pad * 1.6;
-            s.extend(fit_text(
+            let left = accent_w + pad * 1.2;
+            s.extend(fit_block(
                 left,
                 pad,
                 width - left - pad,
                 height - 2.0 * pad,
-                &lines,
+                text,
                 Align::Left,
-                TITLE,
-                BODY,
+                Ink {
+                    rule: [0.72, 0.77, 0.89],
+                    ..ink
+                },
             ));
         }
         AppearancePreset::Minimal => {
             s.push(frame(WHITE, MUTED_BORDER, 0.5, 0.0));
-            s.extend(fit_text(
+            s.extend(fit_block(
                 pad,
                 pad,
                 width - 2.0 * pad,
                 height - 2.0 * pad,
-                &lines,
+                text,
                 Align::Block,
-                [0.12, 0.13, 0.16],
-                [0.30, 0.32, 0.36],
+                Ink {
+                    name: [0.10, 0.11, 0.14],
+                    label: [0.46, 0.48, 0.52],
+                    value: [0.24, 0.26, 0.30],
+                    rule: [0.82, 0.83, 0.86],
+                },
             ));
         }
         AppearancePreset::Stamp => {
@@ -444,42 +473,81 @@ pub fn compose(
                 stroke: Some((ACCENT, outer * 0.45)),
             });
             let p = inset + pad * 0.8;
-            s.extend(fit_text(
+            s.extend(fit_block(
                 p,
                 p,
                 width - 2.0 * p,
                 height - 2.0 * p,
-                &lines,
+                text,
                 Align::Lines,
-                ACCENT,
-                BODY,
+                Ink {
+                    name: ACCENT,
+                    rule: [0.62, 0.69, 0.86],
+                    ..ink
+                },
             ));
         }
         AppearancePreset::LogoWatermark => {
             s.push(frame(WHITE, MUTED_BORDER, 0.5, 0.0));
             if let Some(a) = logo_aspect {
-                let (iw, ih) = fit_aspect(width * 0.70, height * 0.64, a);
+                // Large and faint, so it reads as a backdrop rather than as a
+                // second layer of text competing with the details.
+                let (iw, ih) = fit_aspect(width - pad, height - pad, a);
                 s.push(Shape::Image {
                     x: (width - iw) / 2.0,
                     y: (height - ih) / 2.0,
                     w: iw,
                     h: ih,
-                    opacity: 0.10,
+                    opacity: WATERMARK_OPACITY,
                 });
             }
-            s.extend(fit_text(
+            s.extend(fit_block(
                 pad,
                 pad,
                 width - 2.0 * pad,
                 height - 2.0 * pad,
-                &lines,
+                text,
                 Align::Block,
-                TITLE,
-                BODY,
+                ink,
             ));
         }
         AppearancePreset::LogoSide => {
             s.push(frame(WHITE, MUTED_BORDER, 0.5, 0.0));
+            // Square and tall boxes have no room for a logo column: the
+            // logo goes above the text instead.
+            if let Some(a) = logo_aspect.filter(|_| width / height < 1.6) {
+                let inner_h = height - 2.0 * pad;
+                let (iw, ih) = fit_aspect((width - 2.0 * pad) * 0.6, inner_h * 0.28, a);
+                let block_h = inner_h - ih - pad * 0.7;
+                let block = fit_block(
+                    pad,
+                    pad,
+                    width - 2.0 * pad,
+                    block_h,
+                    text,
+                    Align::Block,
+                    ink,
+                );
+                // The block is centred in its area; move the logo down by
+                // the same slack so logo and text sit together, centred.
+                let block_top = block
+                    .iter()
+                    .filter_map(|shape| match shape {
+                        Shape::Text { y, size, .. } => Some(y + size * CAP),
+                        _ => None,
+                    })
+                    .fold(pad, f64::max);
+                let slack = (pad + block_h - block_top).max(0.0);
+                s.push(Shape::Image {
+                    x: (width - iw) / 2.0,
+                    y: height - pad - ih - slack,
+                    w: iw,
+                    h: ih,
+                    opacity: 1.0,
+                });
+                s.extend(block);
+                return s;
+            }
             let col = match logo_aspect {
                 Some(a) => (height * 0.62 * a).clamp(width * 0.18, width * 0.38),
                 None => 0.0,
@@ -503,15 +571,14 @@ pub fn compose(
                 });
             }
             let left = if col > 0.0 { col + pad * 1.4 } else { pad };
-            s.extend(fit_text(
+            s.extend(fit_block(
                 left,
                 pad,
                 width - left - pad,
                 height - 2.0 * pad,
-                &lines,
+                text,
                 Align::Left,
-                TITLE,
-                BODY,
+                ink,
             ));
         }
     }
@@ -527,24 +594,30 @@ fn fit_aspect(max_w: f64, max_h: f64, aspect: f64) -> (f64, f64) {
     }
 }
 
+/// The best way to break `name` over two lines at a space (the split with
+/// the narrowest result), if it has one.
+fn split_name(name: &str, bold: bool) -> Option<[String; 2]> {
+    name.char_indices()
+        .filter(|(_, c)| *c == ' ')
+        .map(|(i, _)| [name[..i].trim().to_string(), name[i..].trim().to_string()])
+        .filter(|l| l.iter().all(|p| !p.is_empty()))
+        .min_by(|p, q| {
+            let widest = |l: &[String; 2]| text_width(&l[0], bold).max(text_width(&l[1], bold));
+            widest(p).total_cmp(&widest(q))
+        })
+}
+
 /// Draw `name` as large as fits in `(x, y, w, h)`, on one line or split over
 /// two, vertically centred (the large name of the Standard style).
 fn fit_name(x: f64, y: f64, w: f64, h: f64, name: &str, color: Rgb) -> Vec<Shape> {
     let (w, h) = (w.max(1.0), h.max(1.0));
     let one = (h / (CAP + DESC)).min(w / text_width(name, false).max(1e-9));
-    // Best split into two lines at a space, if any.
-    let two = name
-        .char_indices()
-        .filter(|(_, c)| *c == ' ')
-        .map(|(i, _)| {
-            let (a, b) = (name[..i].trim(), name[i..].trim());
-            let widest = text_width(a, false).max(text_width(b, false)).max(1e-9);
-            (
-                (h / (CAP + DESC + LEADING)).min(w / widest),
-                vec![a.to_string(), b.to_string()],
-            )
-        })
-        .max_by(|p, q| p.0.total_cmp(&q.0));
+    let two = split_name(name, false).map(|l| {
+        let widest = text_width(&l[0], false)
+            .max(text_width(&l[1], false))
+            .max(1e-9);
+        ((h / (CAP + DESC + LEADING)).min(w / widest), l.to_vec())
+    });
     let (size, lines) = match two {
         Some((size2, l)) if size2 > one * 1.15 => (size2, l),
         _ => (one, vec![name.to_string()]),
@@ -568,33 +641,12 @@ fn fit_name(x: f64, y: f64, w: f64, h: f64, name: &str, color: Rgb) -> Vec<Shape
         .collect()
 }
 
-/// Horizontal placement of a text block.
-#[derive(Clone, Copy, PartialEq)]
-enum Align {
-    /// Lines start at the left edge.
-    Left,
-    /// Every line is centred (stamp).
-    Lines,
-    /// The block is centred, lines stay left-aligned within it.
-    Block,
-}
-
-/// Largest font size used for the detail lines; big boxes get bigger text,
-/// but never shouting.
+/// Largest font size used for the Standard style's detail lines.
 const MAX_TEXT_SIZE: f64 = 20.0;
 
-/// Size `lines` to fill the area `(x, y, w, h)` and centre them vertically.
-#[allow(clippy::too_many_arguments)]
-fn fit_text(
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    lines: &[String],
-    align: Align,
-    title: Rgb,
-    body: Rgb,
-) -> Vec<Shape> {
+/// Size plain `lines` (the first one bold) to fill the area `(x, y, w, h)`,
+/// left-aligned and vertically centred. Used by the Standard style.
+fn fit_text(x: f64, y: f64, w: f64, h: f64, lines: &[String], color: Rgb) -> Vec<Shape> {
     let (w, h) = (w.max(1.0), h.max(1.0));
     let n = lines.len().max(1) as f64;
     let size_h = h / (CAP + DESC + LEADING * (n - 1.0));
@@ -615,36 +667,339 @@ fn fit_text(
     let line_h = size * LEADING;
     let block_h = size * (CAP + DESC) + line_h * (n - 1.0);
     let first = y + (h - block_h) / 2.0 + block_h - size * CAP;
-    let fitted: Vec<String> = lines
+    lines
         .iter()
         .enumerate()
-        .map(|(i, l)| fit_line(l, i == 0, w / size))
-        .collect();
-    let block_w = fitted
-        .iter()
-        .enumerate()
-        .map(|(i, t)| text_width(t, i == 0) * size)
-        .fold(0.0, f64::max);
-    fitted
-        .into_iter()
-        .enumerate()
-        .map(|(i, text)| {
-            let bold = i == 0;
-            let tw = text_width(&text, bold) * size;
-            Shape::Text {
-                x: match align {
-                    Align::Left => x,
-                    Align::Lines => x + (w - tw) / 2.0,
-                    Align::Block => x + (w - block_w) / 2.0,
-                },
-                y: first - line_h * i as f64,
-                size,
-                bold,
-                color: if bold { title } else { body },
-                text,
-            }
+        .map(|(i, l)| Shape::Text {
+            x,
+            y: first - line_h * i as f64,
+            size,
+            bold: i == 0,
+            color,
+            text: fit_line(l, i == 0, w / size),
         })
         .collect()
+}
+
+// ---- Text block of the framed styles ---------------------------------------
+//
+// The block shows the caption, the signer's name as the headline and the
+// details as a label/value grid. It is laid out at a detail size of 1 (ems,
+// y growing downwards) in up to three arrangements, and the one that lets
+// the text be largest in the given area wins:
+//
+// * stacked: caption, large name, hairline, grid (square and tall boxes)
+// * side by side: caption and large name | grid (wide boxes)
+// * compact: caption and name on one line, grid (small, flat boxes)
+
+/// Horizontal placement of a text block.
+#[derive(Clone, Copy, PartialEq)]
+enum Align {
+    /// The block starts at the left edge.
+    Left,
+    /// The block is centred, its rows stay aligned in columns.
+    Block,
+    /// Every line is centred (stamp).
+    Lines,
+}
+
+/// Colours of a text block.
+#[derive(Clone, Copy)]
+struct Ink {
+    name: Rgb,
+    /// Caption and row labels.
+    label: Rgb,
+    value: Rgb,
+    rule: Rgb,
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Name,
+    Label,
+    Value,
+}
+
+/// A text run of a [`Plan`]: position of the baseline start and size, in ems.
+struct Run {
+    x: f64,
+    y: f64,
+    size: f64,
+    tone: Tone,
+    text: String,
+}
+
+/// A block arrangement at detail size 1.
+struct Plan {
+    w: f64,
+    h: f64,
+    runs: Vec<Run>,
+    /// Hairlines as `[x1, y1, x2, y2]`.
+    rules: Vec<[f64; 4]>,
+}
+
+/// Caption and name sizes relative to the detail size.
+const CAPTION_EM: f64 = 0.82;
+const NAME_EM: f64 = 1.5;
+/// Baseline distance of the detail rows.
+const ROW_LEADING: f64 = 1.34;
+/// Space between the label column and the values.
+const LABEL_GAP: f64 = 0.8;
+/// Space between label and value when every line is centred.
+const INLINE_GAP: f64 = 0.4;
+/// Detail size limits. Tiny text stays complete (and readable when zoomed
+/// in), which beats cropping it; only below the minimum is it shortened.
+const MIN_BLOCK_SIZE: f64 = 1.0;
+const MAX_BLOCK_SIZE: f64 = 36.0;
+/// How much larger the text must get before a busier arrangement is chosen.
+const SPLIT_GAIN: f64 = 1.08;
+/// Detail size below which the compact arrangement is considered.
+const COMFORTABLE_SIZE: f64 = 7.0;
+
+/// The detail rows with their first baseline at `y`, from `x`. Returns the
+/// runs; `centre` holds the block width when every line is centred.
+fn row_runs(rows: &[(&str, &str)], x: f64, y: f64, centre: Option<f64>) -> Vec<Run> {
+    let label_col = rows
+        .iter()
+        .map(|(k, _)| text_width(k, false))
+        .fold(0.0, f64::max)
+        + LABEL_GAP;
+    let mut runs = Vec::with_capacity(rows.len() * 2);
+    for (i, (k, v)) in rows.iter().enumerate() {
+        let y = y + ROW_LEADING * i as f64;
+        let (kx, vx) = match centre {
+            Some(w) => {
+                let kw = text_width(k, false);
+                let start = x + (w - kw - INLINE_GAP - text_width(v, false)) / 2.0;
+                (start, start + kw + INLINE_GAP)
+            }
+            None => (x, x + label_col),
+        };
+        runs.push(Run {
+            x: kx,
+            y,
+            size: 1.0,
+            tone: Tone::Label,
+            text: (*k).to_string(),
+        });
+        runs.push(Run {
+            x: vx,
+            y,
+            size: 1.0,
+            tone: Tone::Value,
+            text: (*v).to_string(),
+        });
+    }
+    runs
+}
+
+/// Width of the detail rows.
+fn rows_width(rows: &[(&str, &str)], centred: bool) -> f64 {
+    let widest = |f: &dyn Fn(&(&str, &str)) -> f64| rows.iter().map(f).fold(0.0, f64::max);
+    if centred {
+        widest(&|(k, v)| text_width(k, false) + INLINE_GAP + text_width(v, false))
+    } else {
+        widest(&|(k, _)| text_width(k, false)) + LABEL_GAP + widest(&|(_, v)| text_width(v, false))
+    }
+}
+
+fn rows_height(n: usize) -> f64 {
+    CAP + ROW_LEADING * n.saturating_sub(1) as f64 + DESC
+}
+
+/// Caption above the name (on `name` lines), top at `y`. Returns the runs,
+/// their width and their height.
+fn header_runs(name: &[String], x: f64, y: f64, centre: Option<f64>) -> (Vec<Run>, f64, f64) {
+    let caption_w = text_width(CAPTION, false) * CAPTION_EM;
+    let width = name
+        .iter()
+        .map(|l| text_width(l, true) * NAME_EM)
+        .fold(caption_w, f64::max);
+    let at = |w: f64| x + centre.map_or(0.0, |total| (total - w) / 2.0);
+    let mut base = y + CAPTION_EM * CAP;
+    let mut runs = vec![Run {
+        x: at(caption_w),
+        y: base,
+        size: CAPTION_EM,
+        tone: Tone::Label,
+        text: CAPTION.to_string(),
+    }];
+    for (i, l) in name.iter().enumerate() {
+        base += if i == 0 { NAME_EM } else { NAME_EM * 1.12 };
+        runs.push(Run {
+            x: at(text_width(l, true) * NAME_EM),
+            y: base,
+            size: NAME_EM,
+            tone: Tone::Name,
+            text: l.clone(),
+        });
+    }
+    (runs, width, base + NAME_EM * DESC - y)
+}
+
+/// Caption, large name, hairline, rows.
+fn plan_stacked(name: &[String], rows: &[(&str, &str)], centred: bool) -> Plan {
+    let (_, header_w, header_h) = header_runs(name, 0.0, 0.0, None);
+    let w = header_w.max(rows_width(rows, centred));
+    let centre = centred.then_some(w);
+    let (mut runs, _, _) = header_runs(name, 0.0, 0.0, centre);
+    let rule_y = header_h + 0.32;
+    let first = rule_y + 0.52 + CAP;
+    runs.extend(row_runs(rows, 0.0, first, centre));
+    Plan {
+        w,
+        h: first - CAP + rows_height(rows.len()),
+        runs,
+        rules: vec![[0.0, rule_y, w, rule_y]],
+    }
+}
+
+/// Caption and large name on the left, rows on the right.
+fn plan_side(name: &[String], rows: &[(&str, &str)]) -> Plan {
+    const GUTTER: f64 = 2.0;
+    let (_, header_w, header_h) = header_runs(name, 0.0, 0.0, None);
+    let rows_h = rows_height(rows.len());
+    let h = header_h.max(rows_h);
+    let (mut runs, _, _) = header_runs(name, 0.0, (h - header_h) / 2.0, None);
+    let right = header_w + GUTTER;
+    runs.extend(row_runs(rows, right, (h - rows_h) / 2.0 + CAP, None));
+    let rule_x = header_w + GUTTER / 2.0;
+    Plan {
+        w: right + rows_width(rows, false),
+        h,
+        runs,
+        rules: vec![[rule_x, 0.0, rule_x, h]],
+    }
+}
+
+/// Caption and name on one line, rows below.
+fn plan_compact(name: &str, rows: &[(&str, &str)], centred: bool) -> Plan {
+    const SPACE: f64 = 0.28;
+    let caption_w = text_width(CAPTION, false);
+    let title_w = caption_w + SPACE + text_width(name, true);
+    let w = title_w.max(rows_width(rows, centred));
+    let centre = centred.then_some(w);
+    let start = centre.map_or(0.0, |total| (total - title_w) / 2.0);
+    let mut runs = vec![
+        Run {
+            x: start,
+            y: CAP,
+            size: 1.0,
+            tone: Tone::Label,
+            text: CAPTION.to_string(),
+        },
+        Run {
+            x: start + caption_w + SPACE,
+            y: CAP,
+            size: 1.0,
+            tone: Tone::Name,
+            text: name.to_string(),
+        },
+    ];
+    let first = CAP + ROW_LEADING + 0.12;
+    runs.extend(row_runs(rows, 0.0, first, centre));
+    Plan {
+        w,
+        h: first - CAP + rows_height(rows.len()),
+        runs,
+        rules: Vec::new(),
+    }
+}
+
+/// Lay the signature details out in the area `(x, y, w, h)`, as large as
+/// fits, vertically centred.
+fn fit_block(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    text: &AppearanceText,
+    align: Align,
+    ink: Ink,
+) -> Vec<Shape> {
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let rows = text.rows();
+    let name = text.signer_cn.trim();
+    let centred = align == Align::Lines;
+    let one = [name.to_string()];
+    let two = split_name(name, true);
+
+    let fit = |p: &Plan| (w / p.w.max(1e-9)).min(h / p.h.max(1e-9));
+    // The arrangements with the large name; a two-line name must pay off.
+    let mut plans = vec![(plan_stacked(&one, &rows, centred), 1.0)];
+    if let Some(two) = &two {
+        plans.push((plan_stacked(two, &rows, centred), SPLIT_GAIN));
+    }
+    if !centred {
+        plans.push((plan_side(&one, &rows), 1.0));
+        if let Some(two) = &two {
+            plans.push((plan_side(two, &rows), SPLIT_GAIN));
+        }
+    }
+    let mut plan = plans
+        .into_iter()
+        .max_by(|(p, pg), (q, qg)| {
+            (fit(p) / pg)
+                .total_cmp(&(fit(q) / qg))
+                // On a tie the earlier, calmer arrangement wins.
+                .then(std::cmp::Ordering::Greater)
+        })
+        .map(|(p, _)| p)
+        .unwrap_or_else(|| plan_stacked(&one, &rows, centred));
+    // Where that leaves the details hard to read, legibility comes first.
+    if fit(&plan) < COMFORTABLE_SIZE {
+        let compact = plan_compact(name, &rows, centred);
+        if fit(&compact) > fit(&plan) * SPLIT_GAIN {
+            plan = compact;
+        }
+    }
+
+    let size = fit(&plan).clamp(MIN_BLOCK_SIZE, MAX_BLOCK_SIZE);
+    let shorten = fit(&plan) < MIN_BLOCK_SIZE;
+    let left = match align {
+        Align::Left => x,
+        Align::Block | Align::Lines => x + ((w - plan.w * size) / 2.0).max(0.0),
+    };
+    let top = y + h - ((h - plan.h * size) / 2.0).max(0.0);
+    let mut shapes = Vec::with_capacity(plan.runs.len() + plan.rules.len());
+    for [x1, y1, x2, y2] in &plan.rules {
+        shapes.push(Shape::Line {
+            x1: left + x1 * size,
+            y1: top - y1 * size,
+            x2: (left + x2 * size).min(x + w),
+            y2: top - y2 * size,
+            color: ink.rule,
+            width: (size * 0.05).clamp(0.3, 1.0),
+        });
+    }
+    for run in plan.runs {
+        let bold = matches!(run.tone, Tone::Name);
+        let rx = left + run.x * size;
+        let font = run.size * size;
+        let text = if shorten {
+            // The box is too small even for the smallest text: cut lines at
+            // its right edge. Runs that start beyond it are dropped.
+            fit_line(&run.text, bold, (x + w - rx) / font)
+        } else {
+            run.text
+        };
+        if text.is_empty() {
+            continue;
+        }
+        shapes.push(Shape::Text {
+            x: rx,
+            y: top - run.y * size,
+            size: font,
+            bold,
+            color: match run.tone {
+                Tone::Name => ink.name,
+                Tone::Label => ink.label,
+                Tone::Value => ink.value,
+            },
+            text,
+        });
+    }
+    shapes
 }
 
 /// Whether the shapes draw the logo.
@@ -1012,6 +1367,87 @@ mod tests {
     }
 
     #[test]
+    fn details_are_never_cut_in_usable_boxes() {
+        let mut t = sample();
+        t.signer_cn = "Maximiliane Alexandra von Hohenstaufen-Example".into();
+        t.email = Some("someone.with.a.long.address@example.com".into());
+        t.mobile = Some("+49 30 1234567".into());
+        for preset in AppearancePreset::ALL {
+            if preset == AppearancePreset::Standard {
+                continue;
+            }
+            for (w, h) in [(120.0, 45.0), (150.0, 50.0), (260.0, 70.0), (300.0, 300.0)] {
+                let shapes = compose(w, h, &t, preset, Some(2.4));
+                let texts: Vec<&str> = shapes
+                    .iter()
+                    .filter_map(|s| match s {
+                        Shape::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                for (label, value) in t.rows() {
+                    assert!(texts.contains(&label), "{preset:?} {w}x{h}: {label}");
+                    assert!(texts.contains(&value), "{preset:?} {w}x{h}: {value}");
+                }
+                assert!(
+                    !texts.iter().any(|s| s.ends_with("...")),
+                    "{preset:?} {w}x{h}: shortened text"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn block_stays_inside_its_box_vertically() {
+        let mut t = sample();
+        t.name = Some("Alice E.".into());
+        t.email = Some("alice@example.com".into());
+        t.mobile = Some("+49 30 1234567".into());
+        // Standard keeps Acrobat's fixed minimum size and may overflow tiny boxes.
+        for preset in AppearancePreset::ALL.into_iter().skip(1) {
+            for (w, h) in [(60.0, 20.0), (120.0, 40.0), (130.0, 160.0), (480.0, 90.0)] {
+                for s in compose(w, h, &t, preset, Some(2.4)) {
+                    if let Shape::Text { y, size, text, .. } = s {
+                        assert!(
+                            y - size * DESC >= -0.01 && y + size * CAP <= h + 0.01,
+                            "{preset:?} {w}x{h}: '{text}' leaves the box"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_boxes_put_the_name_beside_the_details() {
+        let mut t = sample();
+        t.signer_cn = "Alice".into();
+        let shapes = compose(480.0, 90.0, &t, AppearancePreset::Minimal, None);
+        let (mut name_x, mut date_x) = (None, None);
+        for s in &shapes {
+            if let Shape::Text { x, text, .. } = s {
+                match text.as_str() {
+                    "Alice" => name_x = Some(*x),
+                    "Date" => date_x = Some(*x),
+                    _ => {}
+                }
+            }
+        }
+        assert!(name_x.unwrap() < date_x.unwrap(), "name left of the rows");
+        // A square box stacks them: both start at the same left edge.
+        let shapes = compose(200.0, 200.0, &t, AppearancePreset::Minimal, None);
+        let xs: Vec<f64> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text { x, text, .. } if text == "Alice" || text == "Date" => Some(*x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs.len(), 2);
+        assert!((xs[0] - xs[1]).abs() < 1e-6);
+    }
+
+    #[test]
     fn escapes_parentheses() {
         let mut t = sample();
         t.reason = Some("Final (v2)".into());
@@ -1029,9 +1465,9 @@ mod tests {
             Some(2.0),
         );
         let s = String::from_utf8_lossy(&content_stream_for(&shapes)).into_owned();
-        assert!(s.contains("/GS10 gs"));
+        assert!(s.contains("/GS6 gs"));
         assert!(s.contains("/Im1 Do"));
-        assert_eq!(opacities(&shapes), vec![0.10]);
+        assert_eq!(opacities(&shapes), vec![WATERMARK_OPACITY]);
     }
 
     #[test]

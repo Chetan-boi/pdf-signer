@@ -300,11 +300,18 @@ impl App {
                     let (rect, _) = ui.allocate_exact_size(vec2(pw, ph), Sense::hover());
                     ui.painter().rect_filled(rect, CornerRadius::same(8), pal.chrome_deep);
                     let paper = Rect::from_center_size(rect.center(), vec2(bw as f32 * scale, bh as f32 * scale));
-                    ui.painter().rect_filled(paper.expand(6.0), CornerRadius::same(2), Color32::WHITE);
+                    // Standard draws straight on the page, so it is shown on a sheet of
+                    // paper; the other styles bring their own panel and frame.
+                    let on_paper = self.preset == AppearancePreset::Standard;
+                    if on_paper {
+                        ui.painter().rect_filled(paper.expand(6.0), CornerRadius::same(2), Color32::WHITE);
+                    }
                     let aspect = if self.preset.needs_logo() { self.logo.as_ref().map(|l| l.image.aspect()) } else { None };
                     let shapes = signer_core::appearance::compose(bw, bh, &text, self.preset, aspect);
                     crate::paint::paint_shapes(ui.painter(), paper, bh, scale, &shapes, logo_tex);
-                    ui.painter().rect_stroke(paper.expand(6.0), CornerRadius::same(2), Stroke::new(1.0, pal.border), egui::StrokeKind::Outside);
+                    if on_paper {
+                        ui.painter().rect_stroke(paper.expand(6.0), CornerRadius::same(2), Stroke::new(1.0, pal.border), egui::StrokeKind::Outside);
+                    }
                     if self.preset.needs_logo() && self.logo.is_none() {
                         ui.label(RichText::new("This style shows a logo: choose an image.").small().color(pal.warn));
                     }
