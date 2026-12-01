@@ -12,7 +12,7 @@ serde = { version = "1", features = ["derive"] }
 egui = "0.37"
 pdfium-render = "0.9.6"
 rfd = "0.18.0"
-signer-core = { version = "0.3.1", path = "../signer-core" }
+signer-core = { version = "0.3.2", path = "../signer-core" }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 lopdf = { version = "0.39", optional = true }
 egui_kittest = { version = "0.37", features = ["eframe", "wgpu"], optional = true }
