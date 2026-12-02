@@ -7,7 +7,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use underskrift::cms::builder::PdfCmsBuilder;
 use underskrift::CmsProfile;
 
-use crate::appearance::{self, AppearancePreset, AppearanceText, LogoImage};
+use crate::appearance::{self, AppearanceOptions, AppearancePreset, AppearanceText, LogoImage};
 use crate::error::{Result, SignerError};
 use crate::identity::SigningIdentity;
 use crate::incremental::{self, SigDictSpec, TrailerInfo};
@@ -55,6 +55,8 @@ pub struct SignRequest {
     pub preset: AppearancePreset,
     /// Logo drawn by the logo presets.
     pub logo: Option<LogoImage>,
+    /// Adjustable parts of the appearance (border, sizes, colours).
+    pub appearance: AppearanceOptions,
     pub certify: CertifyMode,
     /// DocMDP permission when this signature certifies the document:
     /// 1 = no changes (locks the document), 2 = form filling and signing
@@ -204,8 +206,14 @@ pub fn sign_pdf(pdf: &[u8], identity: &SigningIdentity, req: &SignRequest) -> Re
                 (r.width, r.height)
             };
             let logo = req.logo.as_ref().filter(|_| req.preset.needs_logo());
-            let shapes =
-                appearance::compose(bw, bh, &text, req.preset, logo.map(LogoImage::aspect));
+            let shapes = appearance::compose(
+                bw,
+                bh,
+                &text,
+                req.preset,
+                logo.map(LogoImage::aspect),
+                &req.appearance,
+            );
             let content = appearance::content_stream_for(&shapes);
             let f1 = alloc();
             let f2 = alloc();

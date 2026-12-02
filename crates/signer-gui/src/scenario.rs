@@ -14,7 +14,8 @@
 //! `SCN_NAV` (pages, bookmarks, signatures, none); `SCN_SELECT` signature;
 //! `SCN_PAGE`; `SCN_SEARCH`; `SCN_TEXT` = `page,from,to`; `SCN_ZOOM` percent;
 //! `SCN_DARK`; `SCN_NIGHT`; `SCN_PROPS`; `SCN_SIGPROPS`; `SCN_KEYGEN`;
-//! `SCN_BAD_PASSWORD`; `SCN_REVISION`; `SCN_PLACING`.
+//! `SCN_BAD_PASSWORD`; `SCN_REVISION`; `SCN_PLACING`; `SCN_BORDER`;
+//! `SCN_SETTINGS` = preview shape (0, 1 or 2) to show the Settings tab.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -216,6 +217,13 @@ fn setup(app: &mut App, ctx: &egui::Context) {
     }
     if var("SCN_HOME").is_some() {
         app.active = None;
+    }
+    if var("SCN_BORDER").is_some() {
+        app.settings.sig_border = true;
+    }
+    if let Some(v) = var("SCN_SETTINGS") {
+        app.open_settings();
+        app.preview_shape = v.parse().unwrap_or(0);
     }
 }
 

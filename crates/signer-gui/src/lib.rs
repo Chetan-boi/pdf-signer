@@ -11,6 +11,7 @@ pub mod location;
 pub mod navpane;
 pub mod paint;
 pub mod pdfium_loader;
+pub mod settings_view;
 pub mod sign_dialog;
 pub mod theme;
 pub mod viewer;

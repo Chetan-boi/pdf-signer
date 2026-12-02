@@ -6,10 +6,11 @@ use std::process::ExitCode;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
+use signer_core::appearance::parse_hex_color;
 use signer_core::{
-    generate_self_signed_p12, sign_pdf, verify_pdf_with_trust, AppearancePreset, CertifyMode,
-    KeyAlgorithm, KeygenOptions, LogoImage, SignRequest, SignatureRect, SignatureStatus,
-    SigningIdentity,
+    generate_self_signed_p12, sign_pdf, verify_pdf_with_trust, AppearanceOptions, AppearancePreset,
+    CertifyMode, KeyAlgorithm, KeygenOptions, LogoImage, NamePosition, SignRequest, SignatureRect,
+    SignatureStatus, SigningIdentity,
 };
 
 #[derive(Parser)]
@@ -31,7 +32,7 @@ enum Command {
     /// Generate a self-signed signing certificate as a password-protected .p12 file
     Keygen(KeygenArgs),
     /// Sign a PDF (certify on first signature, approve afterwards)
-    Sign(SignArgs),
+    Sign(Box<SignArgs>),
     /// Verify every signature in a PDF
     Verify(VerifyArgs),
 }
@@ -114,6 +115,30 @@ struct SignArgs {
     /// Logo image (PNG, JPEG or TIFF) for the logo styles
     #[arg(long, value_name = "IMAGE")]
     logo: Option<PathBuf>,
+    /// Draw a frame around the box (Stamp always has its double border)
+    #[arg(long)]
+    border: bool,
+    /// Text size as a percentage of the largest that fits the box (40-100)
+    #[arg(long, value_name = "PERCENT", default_value_t = 100.0)]
+    text_scale: f64,
+    /// Largest size of the detail text, in points (4-72)
+    #[arg(long, value_name = "PT", default_value_t = 36.0)]
+    max_text_size: f64,
+    /// Size of the name relative to the detail text (1.0-2.5)
+    #[arg(long, value_name = "FACTOR", default_value_t = 1.5)]
+    name_size: f64,
+    /// Where the name goes: auto (left when it fits), left or top
+    #[arg(long, value_name = "WHERE", default_value = "auto")]
+    name_position: NamePosition,
+    /// Opacity of the watermark logo, in percent (2-50)
+    #[arg(long, value_name = "PERCENT", default_value_t = 6.0)]
+    watermark_opacity: f64,
+    /// Colour of the name, as RRGGBB (default: the style's own)
+    #[arg(long, value_name = "RRGGBB", value_parser = parse_hex_color)]
+    name_color: Option<[f64; 3]>,
+    /// Colour of the details, as RRGGBB (default: the style's own)
+    #[arg(long, value_name = "RRGGBB", value_parser = parse_hex_color)]
+    text_color: Option<[f64; 3]>,
     /// Signature field name (default: next free SignatureN)
     #[arg(long)]
     field: Option<String>,
@@ -168,7 +193,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Keygen(a) => keygen(a).map(|_| ExitCode::SUCCESS),
-        Command::Sign(a) => sign(a).map(|_| ExitCode::SUCCESS),
+        Command::Sign(a) => sign(*a).map(|_| ExitCode::SUCCESS),
         Command::Verify(a) => verify(a),
     };
     match result {
@@ -268,6 +293,16 @@ fn sign(a: SignArgs) -> Result<()> {
                 LogoImage::from_file(p).with_context(|| format!("reading logo {}", p.display()))?,
             ),
             None => None,
+        },
+        appearance: AppearanceOptions {
+            border: a.border,
+            text_scale: a.text_scale / 100.0,
+            max_text_size: a.max_text_size,
+            name_scale: a.name_size,
+            name_position: a.name_position,
+            watermark_opacity: a.watermark_opacity / 100.0,
+            name_color: a.name_color,
+            text_color: a.text_color,
         },
         certify: if a.no_certify {
             CertifyMode::Never

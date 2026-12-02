@@ -212,12 +212,38 @@ issued by a certificate authority. *Sign > Export Verification Report* saves a s
 
 | Style | Description |
 | --- | --- |
-| Standard (default) | Acrobat's look: the name large on the left, the details on the right, no frame. Stacked in narrow fields. |
+| Standard (default) | Acrobat's look: the name large on the left, the details on the right. Stacked in narrow fields. |
 | Classic | Light panel with an accent bar on the left. |
-| Minimal | White panel with a hairline border and a centred text block. |
+| Minimal | Just the text, drawn directly on the page. |
 | Stamp | Centred text inside a rounded double border. |
-| Logo watermark | The logo, large and faint (6 % opacity), behind a centred text block. |
+| Logo watermark | The logo, faint (6 % opacity), behind the details. |
 | Logo side | The logo in a column on the left, a divider, and the text on the right; in square and tall boxes the logo sits above the text. |
+
+Apart from Standard, the styles share one text block: `Digitally signed by` as a small caption, the name as
+a bold headline, and the details in two aligned columns. The name sits to the **left** of the details, with a
+divider between them, and the text is sized to fill the field. Only a field too narrow to read that way puts
+the name on top. In the watermark style the logo always sits behind the details, to the right of the divider.
+
+None of the styles draws a border unless you ask for one (Stamp keeps its double border), and the reader
+shows signatures exactly as signed: a status outline appears only while a signature is hovered or selected.
+
+**Settings.** The **Settings** tab (next to Home, or <kbd>Ctrl/Cmd</kbd>+<kbd>,</kbd>) holds the defaults for
+new signatures, with a live preview in a wide, medium or square field:
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| Border | Draw a frame around the signature | off |
+| Text size | Percentage of the largest text that fits the field | 100 % |
+| Largest text | Upper limit for the detail text | 36 pt |
+| Name size | Size of the name relative to the details | 1.5 x |
+| Name position | Left when it fits, always left, or always on top | left when it fits |
+| Watermark opacity | Opacity of the logo in the watermark style | 6 % |
+| Name colour, text colour | Custom colours instead of the style's own | style's own |
+
+The same tab holds the signer details (name, e-mail, mobile, location, reason, local time) and the reading
+preferences (dark theme, night mode, navigation pane).
+
+<img src="docs/screenshots/settings.png" alt="The Settings tab with the signature appearance options and a live preview" width="920">
 
 Every style shows `Digitally signed by <CN>`, then any of *Name* (when it differs from the certificate
 name), *Email*, *Mobile*, the *Date* with milliseconds (`2026-12-01T17:01:30.032Z`, or with the local UTC
@@ -241,6 +267,9 @@ pdf-signer keygen  --cn <NAME> [--org ..] [--country ..] [--email ..] [--algorit
 pdf-signer sign    <IN.pdf> -o <OUT.pdf> --p12 <FILE.p12> [--page N] [--rect X,Y,W,H | --invisible]
                    [--style standard|classic|minimal|stamp|logo-watermark|logo-side] [--logo IMAGE]
                    [--name ..] [--email ..] [--mobile ..] [--reason ..] [--location ..]
+                   [--border] [--text-scale PERCENT] [--max-text-size PT] [--name-size FACTOR]
+                   [--name-position auto|left|top] [--watermark-opacity PERCENT]
+                   [--name-color RRGGBB] [--text-color RRGGBB]
                    [--lock] [--local-time] [--no-certify]
 pdf-signer verify  <FILE.pdf> [--trust CERT.pem]... [--json]
 ```

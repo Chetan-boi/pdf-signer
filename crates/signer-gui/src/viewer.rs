@@ -120,6 +120,7 @@ pub enum ViewerEvent {
 pub struct Preview {
     pub text: appearance::AppearanceText,
     pub preset: appearance::AppearancePreset,
+    pub options: appearance::AppearanceOptions,
     pub logo_aspect: Option<f64>,
     pub logo_tex: Option<egui::TextureId>,
 }
@@ -599,17 +600,16 @@ impl DocTab {
                         ui.scope_id().with(("sig-widget", self.id, i)),
                         Sense::click(),
                     );
-                    let emphasized = self.selected_sig == Some(i) || resp.hovered();
-                    // Outline only: never tint the signature's own appearance.
-                    painter.rect_stroke(
-                        srect.expand(3.0),
-                        CornerRadius::same(3),
-                        Stroke::new(
-                            if emphasized { 2.0 } else { 1.0 },
-                            color.gamma_multiply(if emphasized { 1.0 } else { 0.35 }),
-                        ),
-                        StrokeKind::Outside,
-                    );
+                    // The signature is shown exactly as signed: no tint and no
+                    // border, only an outline while it is hovered or selected.
+                    if self.selected_sig == Some(i) || resp.hovered() {
+                        painter.rect_stroke(
+                            srect.expand(3.0),
+                            CornerRadius::same(3),
+                            Stroke::new(1.5, color),
+                            StrokeKind::Outside,
+                        );
+                    }
                     if resp.clicked() {
                         events.push(ViewerEvent::SelectSignature(i));
                     }
@@ -813,8 +813,14 @@ impl DocTab {
                         } else {
                             None
                         };
-                        let shapes =
-                            appearance::compose(w, h, &preview.text, preview.preset, aspect);
+                        let shapes = appearance::compose(
+                            w,
+                            h,
+                            &preview.text,
+                            preview.preset,
+                            aspect,
+                            &preview.options,
+                        );
                         crate::paint::paint_shapes(
                             &painter,
                             prect,

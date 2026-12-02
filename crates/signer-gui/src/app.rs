@@ -10,7 +10,7 @@ use egui::{
 };
 use egui_material_icons::icons;
 use pdfium_render::prelude::Pdfium;
-use signer_core::{AppearancePreset, LogoImage, SigningIdentity};
+use signer_core::{AppearanceOptions, AppearancePreset, LogoImage, SigningIdentity};
 
 use crate::branding::{self, BrandLogo};
 use crate::dialogs::{ErrorPopup, KeygenForm};
@@ -19,7 +19,7 @@ use crate::navpane::{self, NavEvent};
 use crate::sign_dialog::SignDialog;
 use crate::theme;
 use crate::viewer::{DocTab, Fit, Nav, Preview, Tool, ViewerEvent, ZOOM_STEPS};
-use crate::{home, pdfium_loader};
+use crate::{home, pdfium_loader, settings_view};
 
 /// Scripted scenarios used to capture the README screenshots (`--features screenshots`).
 #[cfg(feature = "screenshots")]
@@ -62,12 +62,27 @@ pub struct Settings {
     pub dark: bool,
     pub night: bool,
     pub nav_default: bool,
+    /// Signature appearance: draw a frame around the box.
+    pub sig_border: bool,
+    /// Text size in percent of the largest that fits the box.
+    pub sig_text_scale: f32,
+    /// Largest detail text size in points.
+    pub sig_max_text: f32,
+    /// Name size relative to the detail text.
+    pub sig_name_scale: f32,
+    /// `auto`, `left` or `top`.
+    pub sig_name_position: String,
+    /// Watermark logo opacity in percent.
+    pub sig_watermark_opacity: f32,
+    pub sig_name_color: Option<[u8; 3]>,
+    pub sig_text_color: Option<[u8; 3]>,
     /// From version 0.2: migrated into `digital_ids`.
     pub p12_path: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
+        let defaults = AppearanceOptions::default();
         Self {
             name: String::new(),
             email: String::new(),
@@ -83,8 +98,47 @@ impl Default for Settings {
             dark: false,
             night: false,
             nav_default: true,
+            sig_border: defaults.border,
+            sig_text_scale: (defaults.text_scale * 100.0) as f32,
+            sig_max_text: defaults.max_text_size as f32,
+            sig_name_scale: defaults.name_scale as f32,
+            sig_name_position: defaults.name_position.id().into(),
+            sig_watermark_opacity: (defaults.watermark_opacity * 100.0) as f32,
+            sig_name_color: None,
+            sig_text_color: None,
             p12_path: None,
         }
+    }
+}
+
+impl Settings {
+    /// The signature appearance options chosen in Settings.
+    pub fn appearance(&self) -> AppearanceOptions {
+        let rgb = |c: [u8; 3]| c.map(|v| f64::from(v) / 255.0);
+        AppearanceOptions {
+            border: self.sig_border,
+            text_scale: f64::from(self.sig_text_scale) / 100.0,
+            max_text_size: f64::from(self.sig_max_text),
+            name_scale: f64::from(self.sig_name_scale),
+            name_position: self.sig_name_position.parse().unwrap_or_default(),
+            watermark_opacity: f64::from(self.sig_watermark_opacity) / 100.0,
+            name_color: self.sig_name_color.map(rgb),
+            text_color: self.sig_text_color.map(rgb),
+        }
+        .sanitized()
+    }
+
+    /// Put the signature appearance options back to the built-in look.
+    pub fn reset_appearance(&mut self) {
+        let d = Settings::default();
+        self.sig_border = d.sig_border;
+        self.sig_text_scale = d.sig_text_scale;
+        self.sig_max_text = d.sig_max_text;
+        self.sig_name_scale = d.sig_name_scale;
+        self.sig_name_position = d.sig_name_position;
+        self.sig_watermark_opacity = d.sig_watermark_opacity;
+        self.sig_name_color = None;
+        self.sig_text_color = None;
     }
 }
 
@@ -101,8 +155,12 @@ pub struct App {
     pub(crate) scenario: Option<scenario::Scenario>,
     pub(crate) pdfium: Result<&'static Pdfium, String>,
     pub(crate) tabs: Vec<DocTab>,
-    /// `None` shows the Home view.
+    /// `None` shows the Home view (or Settings, see `on_settings`).
     pub(crate) active: Option<usize>,
+    /// The Settings tab is selected. Only meaningful while `active` is `None`.
+    pub(crate) on_settings: bool,
+    /// Box shape shown in the Settings preview.
+    pub(crate) preview_shape: usize,
     next_id: u64,
     pub(crate) settings: Settings,
     pub(crate) preset: AppearancePreset,
@@ -144,6 +202,7 @@ const SC_ACTUAL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Ke
 const SC_FIT_P: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2);
 const SC_SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
 const SC_NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
+const SC_SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 
 /// All shortcuts, for the help dialog.
 pub fn shortcut_list() -> Vec<(&'static str, KeyboardShortcut)> {
@@ -160,6 +219,7 @@ pub fn shortcut_list() -> Vec<(&'static str, KeyboardShortcut)> {
         ("Actual size", SC_ACTUAL),
         ("Fit page", SC_FIT_P),
         ("Select all text on page", SC_SELECT_ALL),
+        ("Settings", SC_SETTINGS),
     ]
 }
 
@@ -209,6 +269,8 @@ impl App {
             pdfium,
             tabs: Vec::new(),
             active: None,
+            on_settings: false,
+            preview_shape: 0,
             next_id: 1,
             preset: settings.preset.parse().unwrap_or_default(),
             settings,
@@ -257,6 +319,12 @@ impl App {
     }
 
     // ------------------------------------------------------------ tabs
+
+    /// Show the Settings tab.
+    pub(crate) fn open_settings(&mut self) {
+        self.active = None;
+        self.on_settings = true;
+    }
 
     pub(crate) fn tab(&self) -> Option<&DocTab> {
         self.active.and_then(|i| self.tabs.get(i))
@@ -665,6 +733,9 @@ impl App {
         let actual = take(&SC_ACTUAL);
         let fitp = take(&SC_FIT_P);
         let next_tab = take(&SC_NEXT_TAB);
+        if take(&SC_SETTINGS) {
+            self.open_settings();
+        }
         let text_focus = ctx.memory(|m| m.focused().is_some());
         let select_all = !text_focus && take(&SC_SELECT_ALL);
         let modal_open =
@@ -827,6 +898,13 @@ impl App {
                     self.locate_pdfium();
                 }
                 ui.separator();
+                if ui
+                    .add(egui::Button::new("Settings...").shortcut_text(sc(&SC_SETTINGS)))
+                    .clicked()
+                {
+                    ui.close();
+                    self.open_settings();
+                }
                 if ui.button("Quit").clicked() {
                     ui.close();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -994,9 +1072,10 @@ impl App {
         let mut activate = None;
         let mut close = None;
         let mut open = false;
+        let mut settings = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let home_sel = self.active.is_none();
+            let home_sel = self.active.is_none() && !self.on_settings;
             let (rect, resp) = ui.allocate_exact_size(vec2(86.0, 34.0), Sense::click());
             paint_tab_bg(ui, rect, home_sel, resp.hovered());
             paint_icon(
@@ -1015,6 +1094,26 @@ impl App {
             );
             if resp.clicked() {
                 activate = Some(None);
+            }
+            let settings_sel = self.active.is_none() && self.on_settings;
+            let (rect, resp) = ui.allocate_exact_size(vec2(104.0, 34.0), Sense::click());
+            paint_tab_bg(ui, rect, settings_sel, resp.hovered());
+            paint_icon(
+                ui,
+                rect.left_center() + vec2(14.0, 0.0),
+                icons::ICON_SETTINGS,
+                18.0,
+                if settings_sel { pal.accent } else { pal.muted },
+            );
+            ui.painter().text(
+                rect.left_center() + vec2(32.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                "Settings",
+                egui::FontId::proportional(13.0),
+                pal.text,
+            );
+            if resp.clicked() {
+                settings = true;
             }
             for (i, t) in self.tabs.iter().enumerate() {
                 let sel = self.active == Some(i);
@@ -1079,6 +1178,10 @@ impl App {
         });
         if let Some(a) = activate {
             self.active = a;
+            self.on_settings = false;
+        }
+        if settings {
+            self.open_settings();
         }
         if let Some(i) = close {
             self.close_tab(i);
@@ -1389,6 +1492,7 @@ impl App {
         let preview = Preview {
             text: self.appearance_text(cn.as_deref(), date),
             preset: self.preset,
+            options: self.settings.appearance(),
             logo_tex: self.logo_texture(&ctx),
             logo_aspect: self.logo.as_ref().map(|l| l.image.aspect()),
         };
@@ -1636,7 +1740,13 @@ impl eframe::App for App {
             .show(ui, |ui| self.status_bar(ui));
 
         if self.active.is_some() {
+            // Leaving a document later lands on Home, not on Settings.
+            self.on_settings = false;
             self.document_view(ui);
+        } else if self.on_settings {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(pal.chrome_deep))
+                .show(ui, |ui| settings_view::show(self, ui));
         } else {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(pal.chrome_deep))
