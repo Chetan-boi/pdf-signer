@@ -426,3 +426,59 @@ fn certificate_details_and_changed_pages_are_reported() {
     let report = verify_pdf(&forged).unwrap();
     assert_eq!(report.signatures[0].changed_pages, vec![0]);
 }
+
+/// The CMS of the last signature in `pdf`, cut at its DER length.
+fn last_cms(pdf: &[u8]) -> Vec<u8> {
+    let key = b"/ByteRange [";
+    let at = pdf.windows(key.len()).rposition(|w| w == key).unwrap();
+    let text = String::from_utf8_lossy(&pdf[at + key.len()..at + key.len() + 60]).into_owned();
+    let n: Vec<usize> = text
+        .split(']')
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let gap = &pdf[n[0] + n[1]..n[2]];
+    let digits: Vec<u8> = gap.iter().copied().filter(u8::is_ascii_hexdigit).collect();
+    let raw: Vec<u8> = digits
+        .chunks_exact(2)
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+        .collect();
+    assert_eq!((raw[0], raw[1]), (0x30, 0x82), "long-form SEQUENCE");
+    let len = 4 + ((raw[2] as usize) << 8 | raw[3] as usize);
+    raw[..len].to_vec()
+}
+
+/// A signature value that ends in a zero byte is indistinguishable from the
+/// zero padding of `/Contents` unless the DER length is honoured. Roughly
+/// one signature in 256 is like that; it must verify like any other.
+#[test]
+fn signature_ending_in_a_zero_byte_verifies() {
+    use chrono::TimeZone;
+    let pdf = sample_pdf(false);
+    let (_, alice) = identity("Alice Example", KeyAlgorithm::EcdsaP256, "pw");
+    let start = chrono::Utc.timestamp_millis_opt(1_795_000_000_000).unwrap();
+    let signed = (0..20_000)
+        .map(|i| {
+            let req = SignRequest {
+                signing_time: Some(start + chrono::Duration::milliseconds(i)),
+                ..visible(0, "x")
+            };
+            sign_pdf(&pdf, &alice, &req).unwrap().pdf
+        })
+        .find(|out| last_cms(out).last() == Some(&0))
+        .expect("a signature ending in 00 within 20,000 attempts");
+    let report = verify_pdf(&signed).unwrap();
+    assert_eq!(report.signatures.len(), 1);
+    let sig = &report.signatures[0];
+    assert_eq!(sig.status, SignatureStatus::Valid, "{:?}", sig.notes);
+    assert_eq!(sig.signer_cn, "Alice Example");
+    assert!(sig.self_signed && sig.certificate.is_some());
+
+    // Changing a signed byte of such a file is still detected.
+    let mut bad = signed.clone();
+    let at = marker_offset(&bad);
+    bad[at] ^= 0x01;
+    assert!(!verify_pdf(&bad).unwrap().all_valid());
+}

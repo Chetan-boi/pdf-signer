@@ -8,11 +8,15 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use der::Decode;
+use der::{Decode, Encode};
 use lopdf::{Dictionary, Document, Object};
 use underskrift::trust::{TrustStore, TrustStoreSet};
 use underskrift::verify::extractor::{self, ExtractedSignature};
-use underskrift::verify::{CryptoValidity, SignatureVerificationResult, SignatureVerifier};
+use underskrift::verify::{
+    chain_verify, cms_verify, integrity, CryptoValidity, SignatureVerificationResult,
+    SignatureVerifier,
+};
+use underskrift::DigestAlgorithm;
 
 use crate::error::{Result, SignerError};
 use crate::identity::cert_common_name;
@@ -240,10 +244,12 @@ pub fn verify_pdf_with_trust(
 
     for (ext, res) in extracted.iter().zip(results.signatures.iter()) {
         let field = fields.get(&ext.field_name);
+        let crypto = recheck_truncated_cms(pdf, ext, res, trust.sig())
+            .unwrap_or_else(|| Crypto::from_result(res));
         report.signatures.push(assess(
             pdf,
             ext,
-            res,
+            &crypto,
             field,
             &final_fp,
             &final_annots,
@@ -258,10 +264,125 @@ pub fn verify_pdf_with_trust(
     Ok(report)
 }
 
-fn assess(
+/// The cryptographic verdict on one signature.
+struct Crypto {
+    integrity_ok: bool,
+    integrity_issues: Vec<String>,
+    digest_matches: bool,
+    cryptographic_validity: CryptoValidity,
+    ess_cert_id_match: Option<bool>,
+    signer_cert_der: Option<Vec<u8>>,
+    signer_name: Option<String>,
+    signature_algorithm_oid: Option<String>,
+    chain_trusted: bool,
+}
+
+impl Crypto {
+    fn from_result(res: &SignatureVerificationResult) -> Self {
+        Self {
+            integrity_ok: res.integrity_ok,
+            integrity_issues: res.integrity_issues.clone(),
+            digest_matches: res.digest_matches,
+            cryptographic_validity: res.cryptographic_validity.clone(),
+            ess_cert_id_match: res.ess_cert_id_match,
+            signer_cert_der: res.signer_cert_der.clone(),
+            signer_name: res.signer_name.clone(),
+            signature_algorithm_oid: res.signature_algorithm_oid.clone(),
+            chain_trusted: res.chain_trusted,
+        }
+    }
+}
+
+/// The CMS structure of a signature exactly as stored in `/Contents`: the
+/// hex string between the two signed byte ranges, cut at the length its DER
+/// header declares (the rest is the zero padding of the placeholder).
+fn exact_cms(pdf: &[u8], byte_range: &[usize; 4]) -> Option<Vec<u8>> {
+    let gap = pdf.get(byte_range[0].checked_add(byte_range[1])?..byte_range[2])?;
+    let hex_digits: Vec<u8> = gap.iter().copied().filter(u8::is_ascii_hexdigit).collect();
+    let raw = hex::decode(hex_digits.get(..hex_digits.len() & !1)?).ok()?;
+    // SEQUENCE with a definite length.
+    if *raw.first()? != 0x30 {
+        return None;
+    }
+    let first = *raw.get(1)? as usize;
+    let (header, content) = if first < 0x80 {
+        (2, first)
+    } else {
+        let n = first & 0x7F;
+        if n == 0 || n > 4 {
+            return None;
+        }
+        let len = raw
+            .get(2..2 + n)?
+            .iter()
+            .fold(0usize, |acc, b| (acc << 8) | *b as usize);
+        (2 + n, len)
+    };
+    raw.get(..header.checked_add(content)?).map(<[u8]>::to_vec)
+}
+
+/// Verify a signature again when the extractor shortened its CMS.
+///
+/// `underskrift` removes the zero padding of `/Contents` by dropping every
+/// trailing zero byte, which also drops a signature value that happens to
+/// end in `00` (about one signature in 256). The shortened structure no
+/// longer parses and a valid signature would be reported as altered, so
+/// such signatures are verified here from the exact bytes.
+fn recheck_truncated_cms(
     pdf: &[u8],
     ext: &ExtractedSignature,
     res: &SignatureVerificationResult,
+    trust: Option<&TrustStore>,
+) -> Option<Crypto> {
+    let cms = exact_cms(pdf, &ext.byte_range)?;
+    if cms.len() <= ext.cms_bytes.len() {
+        return None;
+    }
+    let sha256 = DigestAlgorithm::Sha256;
+    let hash = integrity::compute_byte_range_hash(pdf, &ext.byte_range, sha256);
+    let mut cms_result = cms_verify::verify_cms(&cms, &hash).ok()?;
+    if let Some(alg) = cms_result.digest_algorithm.filter(|a| *a != sha256) {
+        let hash = integrity::compute_byte_range_hash(pdf, &ext.byte_range, alg);
+        cms_result = cms_verify::verify_cms(&cms, &hash).ok()?;
+    }
+    let cryptographic_validity = if !cms_result.signature_valid {
+        CryptoValidity::Invalid(
+            cms_result
+                .issues
+                .iter()
+                .find(|i| i.contains("signature"))
+                .cloned()
+                .unwrap_or_else(|| "unknown".into()),
+        )
+    } else if !cms_result.algorithm_protection_ok {
+        CryptoValidity::Invalid("CMS Algorithm Protection mismatch (RFC 6211)".into())
+    } else {
+        CryptoValidity::Valid
+    };
+    let cert = cms_result.signer_certificate.as_ref();
+    let chain_trusted = match (cert, trust) {
+        (Some(c), Some(store)) => {
+            chain_verify::verify_chain(c, &cms_result.embedded_certificates, store).trusted
+        }
+        _ => false,
+    };
+    Some(Crypto {
+        integrity_ok: res.integrity_ok,
+        integrity_issues: res.integrity_issues.clone(),
+        digest_matches: cms_result.digest_matches,
+        cryptographic_validity,
+        ess_cert_id_match: cms_result.ess_cert_id_match,
+        signer_cert_der: cert.and_then(|c| c.to_der().ok()),
+        signer_name: cert.map(|c| c.tbs_certificate.subject.to_string()),
+        signature_algorithm_oid: cms_result.signature_algorithm_oid.clone(),
+        chain_trusted,
+    })
+}
+
+fn assess(
+    pdf: &[u8],
+    ext: &ExtractedSignature,
+    res: &Crypto,
     field: Option<&SigField>,
     final_fp: &[[u8; 32]],
     final_annots: &[usize],
