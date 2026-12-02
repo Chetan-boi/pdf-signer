@@ -4581,7 +4581,7 @@ dependencies = [
 
 [[package]]
 name = "signer-cli"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4593,7 +4593,7 @@ dependencies = [
 
 [[package]]
 name = "signer-core"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "der",
@@ -4616,7 +4616,7 @@ dependencies = [
 
 [[package]]
 name = "signer-gui"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "eframe",
