@@ -103,6 +103,16 @@ pub struct DocTab {
     /// The box chosen for the sign dialog.
     pub pending: Option<Placement>,
     pub selected_sig: Option<usize>,
+    /// The next click on a page places a text box.
+    pub placing_text: bool,
+    /// The document has edits that are not saved.
+    pub dirty: bool,
+    /// The edited document was saved under its current path at least once.
+    pub saved_once: bool,
+    /// The user agreed to edit this signed document.
+    pub edit_confirmed: bool,
+    /// Earlier versions of the document, for Undo.
+    pub history: Vec<Vec<u8>>,
     scroll_to: Option<f32>,
     drag: Option<Drag>,
     page_tops: Vec<f32>,
@@ -112,6 +122,12 @@ pub struct DocTab {
 /// Things the canvas asks the app to do.
 pub enum ViewerEvent {
     Placed(Placement),
+    /// A click in text placement mode: page and position in PDF user space.
+    TextAt {
+        page: usize,
+        x: f64,
+        y: f64,
+    },
     SelectSignature(usize),
     Copy(String),
 }
@@ -142,6 +158,11 @@ impl DocTab {
             placing: false,
             pending: None,
             selected_sig: None,
+            placing_text: false,
+            dirty: false,
+            saved_once: false,
+            edit_confirmed: false,
+            history: Vec::new(),
             scroll_to: None,
             drag: None,
             page_tops: Vec::new(),
@@ -155,6 +176,24 @@ impl DocTab {
             self.go_to_page(page);
         }
         self
+    }
+
+    /// Reset view state that refers to the previous version of the document
+    /// after an edit replaced `doc`, and show `page` (or stay where we are).
+    pub fn after_edit(&mut self, page: Option<usize>) {
+        self.search = Search {
+            query: self.search.query.clone(),
+            open: self.search.open,
+            ..Default::default()
+        };
+        self.selection = None;
+        self.pending = None;
+        self.placing = false;
+        self.placing_text = false;
+        self.drag = None;
+        self.selected_sig = None;
+        let last = self.doc.page_count().saturating_sub(1);
+        self.go_to_page(page.unwrap_or(self.current_page).min(last));
     }
 
     /// Replace the document (after signing) while keeping the view.
@@ -347,6 +386,7 @@ impl DocTab {
         }
         if esc {
             self.placing = false;
+            self.placing_text = false;
             self.drag = None;
             self.selection = None;
         }
@@ -641,7 +681,18 @@ impl DocTab {
                         f64::from(p.y).clamp(0.0, f64::from(ph)),
                     )
                 };
-                if self.placing && can_place {
+                if self.placing_text {
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::Text);
+                    }
+                    if resp.clicked() {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let (u, v) = to_disp(pos);
+                            let (x, y) = geom.display_to_user(u, v);
+                            events.push(ViewerEvent::TextAt { page, x, y });
+                        }
+                    }
+                } else if self.placing && can_place {
                     if resp.hovered() {
                         ctx.set_cursor_icon(CursorIcon::Crosshair);
                     }

@@ -6,6 +6,7 @@ pub mod app;
 pub mod branding;
 pub mod dialogs;
 pub mod document;
+pub mod editing;
 pub mod home;
 pub mod location;
 pub mod navpane;

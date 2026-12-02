@@ -15,6 +15,7 @@ use signer_core::{AppearanceOptions, AppearancePreset, LogoImage, SigningIdentit
 use crate::branding::{self, BrandLogo};
 use crate::dialogs::{ErrorPopup, KeygenForm};
 use crate::document::{guarded, Document};
+use crate::editing::{self, EditAction, TextDialog};
 use crate::navpane::{self, NavEvent};
 use crate::sign_dialog::SignDialog;
 use crate::theme;
@@ -76,6 +77,9 @@ pub struct Settings {
     pub sig_watermark_opacity: f32,
     pub sig_name_color: Option<[u8; 3]>,
     pub sig_text_color: Option<[u8; 3]>,
+    /// Size and colour of text boxes added with the Add Text tool.
+    pub text_box_size: f32,
+    pub text_box_color: [u8; 3],
     /// From version 0.2: migrated into `digital_ids`.
     pub p12_path: Option<PathBuf>,
 }
@@ -106,6 +110,8 @@ impl Default for Settings {
             sig_watermark_opacity: (defaults.watermark_opacity * 100.0) as f32,
             sig_name_color: None,
             sig_text_color: None,
+            text_box_size: 12.0,
+            text_box_color: [20, 20, 20],
             p12_path: None,
         }
     }
@@ -169,6 +175,7 @@ pub struct App {
     /// Digital IDs unlocked in this session, by file.
     pub(crate) unlocked: HashMap<PathBuf, SigningIdentity>,
     pub(crate) sign_dialog: Option<SignDialog>,
+    pub(crate) text_dialog: Option<TextDialog>,
     pub(crate) keygen: Option<KeygenForm>,
     pub(crate) error: Option<ErrorPopup>,
     pub(crate) properties: bool,
@@ -203,6 +210,8 @@ const SC_FIT_P: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key
 const SC_SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
 const SC_NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
 const SC_SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+const SC_SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+const SC_UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 
 /// All shortcuts, for the help dialog.
 pub fn shortcut_list() -> Vec<(&'static str, KeyboardShortcut)> {
@@ -220,6 +229,8 @@ pub fn shortcut_list() -> Vec<(&'static str, KeyboardShortcut)> {
         ("Fit page", SC_FIT_P),
         ("Select all text on page", SC_SELECT_ALL),
         ("Settings", SC_SETTINGS),
+        ("Save edits", SC_SAVE),
+        ("Undo edit", SC_UNDO),
     ]
 }
 
@@ -278,6 +289,7 @@ impl App {
             logo: None,
             unlocked: HashMap::new(),
             sign_dialog: None,
+            text_dialog: None,
             keygen: None,
             properties: false,
             sig_properties: None,
@@ -431,10 +443,17 @@ impl App {
     }
 
     pub(crate) fn close_tab(&mut self, i: usize) {
-        if i >= self.tabs.len() {
+        if i >= self.tabs.len() || !self.confirm_discard(i) {
             return;
         }
         self.update_reading_positions();
+        if self
+            .text_dialog
+            .as_ref()
+            .is_some_and(|d| d.tab_id == self.tabs[i].id)
+        {
+            self.text_dialog = None;
+        }
         if self
             .sign_dialog
             .as_ref()
@@ -725,7 +744,9 @@ impl App {
         let open = take(&SC_OPEN);
         let close = take(&SC_CLOSE);
         let find = take(&SC_FIND);
+        // Sign is Ctrl/Cmd+Shift+S: test it before plain Ctrl/Cmd+S.
         let sign = take(&SC_SIGN);
+        let save = take(&SC_SAVE);
         let props = take(&SC_PROPS);
         let zin = take(&SC_ZOOM_IN) | take(&SC_ZOOM_IN2);
         let zout = take(&SC_ZOOM_OUT);
@@ -738,8 +759,12 @@ impl App {
         }
         let text_focus = ctx.memory(|m| m.focused().is_some());
         let select_all = !text_focus && take(&SC_SELECT_ALL);
-        let modal_open =
-            self.sign_dialog.is_some() || self.keygen.is_some() || self.error.is_some();
+        let modal_open = self.sign_dialog.is_some()
+            || self.text_dialog.is_some()
+            || self.keygen.is_some()
+            || self.error.is_some();
+        // In a text field Ctrl/Cmd+Z belongs to the field.
+        let undo = !text_focus && take(&SC_UNDO);
 
         if open {
             self.open_dialog();
@@ -757,6 +782,12 @@ impl App {
         }
         if sign {
             self.start_signing(ctx, false);
+        }
+        if save {
+            self.edit_action(ctx, EditAction::Save);
+        }
+        if undo {
+            self.edit_action(ctx, EditAction::Undo);
         }
         if props && self.active.is_some() {
             self.properties = true;
@@ -847,6 +878,14 @@ impl App {
                     }
                 });
                 ui.separator();
+                let dirty = self.tab().is_some_and(|t| t.dirty);
+                if ui
+                    .add_enabled(dirty, egui::Button::new("Save").shortcut_text(sc(&SC_SAVE)))
+                    .clicked()
+                {
+                    ui.close();
+                    self.edit_action(&ctx, EditAction::Save);
+                }
                 if ui
                     .add_enabled(has_doc, egui::Button::new("Save a Copy..."))
                     .clicked()
@@ -911,6 +950,39 @@ impl App {
                 }
             });
             ui.menu_button("Edit", |ui| {
+                let can_undo = self.tab().is_some_and(|t| !t.history.is_empty());
+                let can_edit = self.editable().is_ok();
+                let page = self.tab().map_or(0, |t| t.current_page);
+                let pages = self.tab().map_or(0, |t| t.doc.page_count());
+                let mut action = None;
+                if ui
+                    .add_enabled(
+                        can_undo,
+                        egui::Button::new("Undo Edit").shortcut_text(sc(&SC_UNDO)),
+                    )
+                    .clicked()
+                {
+                    action = Some(EditAction::Undo);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(can_edit, egui::Button::new("Add Text..."))
+                    .clicked()
+                {
+                    action = Some(EditAction::AddText);
+                }
+                ui.add_enabled_ui(can_edit, |ui| {
+                    ui.menu_button(format!("Page {}", page + 1), |ui| {
+                        if let Some(a) = editing::page_menu(ui, page, pages) {
+                            action = Some(a);
+                        }
+                    });
+                });
+                if let Some(a) = action {
+                    ui.close();
+                    self.edit_action(&ctx, a);
+                }
+                ui.separator();
                 let has_sel = self.tab().is_some_and(|t| t.selection.is_some());
                 let copy_sc =
                     ctx.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::C));
@@ -1117,7 +1189,11 @@ impl App {
             }
             for (i, t) in self.tabs.iter().enumerate() {
                 let sel = self.active == Some(i);
-                let title = truncate(&t.doc.title, 30);
+                let title = if t.dirty {
+                    format!("\u{2022} {}", truncate(&t.doc.title, 30))
+                } else {
+                    truncate(&t.doc.title, 30)
+                };
                 let text_w = ui.fonts_mut(|f| {
                     f.layout_no_wrap(title.clone(), egui::FontId::proportional(13.0), pal.text)
                         .size()
@@ -1234,6 +1310,13 @@ impl App {
             .clicked()
             {
                 tab.tool = Tool::Hand;
+                tab.placing = false;
+            }
+            if !tab.doc.read_only
+                && theme::tool_button(ui, icons::ICON_TEXT_FIELDS, "Add text", tab.placing_text)
+                    .clicked()
+            {
+                tab.placing_text = !tab.placing_text;
                 tab.placing = false;
             }
             ui.separator();
@@ -1483,6 +1566,7 @@ impl App {
                 NavEvent::ShowProperties(i) => self.sig_properties = Some(i),
                 NavEvent::ViewRevision(i) => self.view_revision(i),
                 NavEvent::ExportReport => self.export_report(&ctx),
+                NavEvent::Edit(a) => self.edit_action(&ctx, a),
             }
         }
 
@@ -1506,6 +1590,9 @@ impl App {
                     if tab.placing {
                         placing_hint(ui, tab);
                     }
+                    if tab.placing_text {
+                        editing::text_hint(ui, tab);
+                    }
                 }
             });
         for e in events {
@@ -1518,6 +1605,18 @@ impl App {
                         tab.id
                     };
                     self.sign_dialog = Some(SignDialog::new(self, id, Some(p)));
+                }
+                ViewerEvent::TextAt { page, x, y } => {
+                    let Some(tab) = self.tab_mut() else { continue };
+                    tab.placing_text = false;
+                    self.text_dialog = Some(TextDialog {
+                        tab_id: tab.id,
+                        page,
+                        x,
+                        y,
+                        text: String::new(),
+                        focus: true,
+                    });
                 }
                 ViewerEvent::SelectSignature(i) => {
                     if let Some(tab) = self.tab_mut() {
@@ -1753,7 +1852,16 @@ impl eframe::App for App {
                 .show(ui, |ui| home::show(self, ui));
         }
 
+        // Closing the window with unsaved edits asks first.
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.tabs.iter().any(|t| t.dirty)
+            && !editing::confirm_quit()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+
         self.sign_dialog_ui(&ctx);
+        self.text_dialog_ui(&ctx);
         self.keygen_ui(&ctx);
         self.properties_ui(&ctx);
         self.sig_properties_ui(&ctx);

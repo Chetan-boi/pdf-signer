@@ -15,7 +15,8 @@
 //! `SCN_PAGE`; `SCN_SEARCH`; `SCN_TEXT` = `page,from,to`; `SCN_ZOOM` percent;
 //! `SCN_DARK`; `SCN_NIGHT`; `SCN_PROPS`; `SCN_SIGPROPS`; `SCN_KEYGEN`;
 //! `SCN_BAD_PASSWORD`; `SCN_REVISION`; `SCN_PLACING`; `SCN_BORDER`;
-//! `SCN_SETTINGS` = preview shape (0, 1 or 2) to show the Settings tab.
+//! `SCN_SETTINGS` = preview shape (0, 1 or 2) to show the Settings tab;
+//! `SCN_EDIT` = edits to apply (see `setup`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,7 @@ use std::sync::Arc;
 
 use super::{App, IdEntry, RecentFile};
 use crate::dialogs::KeygenForm;
+use crate::editing::{EditAction, TextDialog};
 use crate::sign_dialog::SignDialog;
 use crate::viewer::{Nav, Placement, Selection};
 
@@ -217,6 +219,55 @@ fn setup(app: &mut App, ctx: &egui::Context) {
     }
     if var("SCN_HOME").is_some() {
         app.active = None;
+    }
+    // Edits, separated by `;`: `rotate:N`, `delete:N`, `blank:N` (after page
+    // N), `up:N`, `down:N`, `text:N,x,y,words` and `textdialog:N,x,y`.
+    for op in var("SCN_EDIT").unwrap_or_default().split(';') {
+        let Some((kind, arg)) = op.split_once(':') else {
+            continue;
+        };
+        let n = nums(arg);
+        let page = n.first().map_or(0, |p| (*p as usize).saturating_sub(1));
+        match kind {
+            "rotate" => app.edit_action(ctx, EditAction::RotateRight(page)),
+            "delete" => app.edit_action(ctx, EditAction::Delete(page)),
+            "blank" => app.edit_action(ctx, EditAction::InsertBlankAfter(page)),
+            "up" => app.edit_action(ctx, EditAction::MoveUp(page)),
+            "down" => app.edit_action(ctx, EditAction::MoveDown(page)),
+            "text" | "textdialog" => {
+                let mut parts = arg.splitn(4, ',');
+                let (x, y) = (
+                    parts.nth(1).and_then(|v| v.parse().ok()).unwrap_or(72.0),
+                    parts.next().and_then(|v| v.parse().ok()).unwrap_or(400.0),
+                );
+                let text = parts.next().unwrap_or_default().replace("\\n", "\n");
+                if kind == "text" {
+                    app.apply_edit(
+                        ctx,
+                        signer_core::Edit::AddText(signer_core::TextBox {
+                            page,
+                            x,
+                            y,
+                            size: f64::from(app.settings.text_box_size),
+                            color: app.settings.text_box_color.map(|v| f64::from(v) / 255.0),
+                            text,
+                        }),
+                        format!("Added text to page {}.", page + 1),
+                        None,
+                    );
+                } else if let Some(tab_id) = app.tab().map(|t| t.id) {
+                    app.text_dialog = Some(TextDialog {
+                        tab_id,
+                        page,
+                        x,
+                        y,
+                        text,
+                        focus: true,
+                    });
+                }
+            }
+            _ => {}
+        }
     }
     if var("SCN_BORDER").is_some() {
         app.settings.sig_border = true;

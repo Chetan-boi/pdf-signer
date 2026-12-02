@@ -576,6 +576,10 @@ impl App {
             Ok(doc) => {
                 let tab = &mut self.tabs[ti];
                 tab.replace_document(doc);
+                // The signed file on disk now holds any edits made before.
+                tab.dirty = false;
+                tab.saved_once = true;
+                tab.history.clear();
                 tab.nav = Some(Nav::Signatures);
                 tab.selected_sig = Some(tab.doc.signature_count().saturating_sub(1));
                 self.active = Some(ti);

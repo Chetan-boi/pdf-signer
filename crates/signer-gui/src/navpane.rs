@@ -8,6 +8,7 @@ use egui::{
 use egui_material_icons::icons;
 use signer_core::{SignatureInfo, SignatureStatus};
 
+use crate::editing::{self, EditAction};
 use crate::theme;
 use crate::viewer::{nav_icon, nav_label, DocTab, Nav};
 
@@ -16,6 +17,7 @@ pub enum NavEvent {
     ShowProperties(usize),
     ViewRevision(usize),
     ExportReport,
+    Edit(EditAction),
 }
 
 /// The icon rail; returns true when the selection changed.
@@ -65,16 +67,74 @@ pub fn panel(ui: &mut Ui, tab: &mut DocTab, events: &mut Vec<NavEvent>) {
     );
     ui.add_space(6.0);
     match nav {
-        Nav::Pages => thumbnails(ui, tab),
+        Nav::Pages => thumbnails(ui, tab, events),
         Nav::Bookmarks => bookmarks(ui, tab),
         Nav::Signatures => signatures(ui, tab, events),
     }
 }
 
-fn thumbnails(ui: &mut Ui, tab: &mut DocTab) {
+fn thumbnails(ui: &mut Ui, tab: &mut DocTab, events: &mut Vec<NavEvent>) {
     let pal = theme::p();
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
+    if !tab.doc.read_only {
+        // Page tools for the current page; the same commands are in each
+        // thumbnail's context menu.
+        let (page, pages) = (tab.current_page, tab.doc.page_count());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let mut tool = |ui: &mut Ui, icon, tip: &str, enabled: bool, action: EditAction| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    if theme::tool_button(ui, icon, tip, false).clicked() {
+                        events.push(NavEvent::Edit(action));
+                    }
+                });
+            };
+            tool(
+                ui,
+                icons::ICON_ROTATE_LEFT,
+                "Rotate page left",
+                true,
+                EditAction::RotateLeft(page),
+            );
+            tool(
+                ui,
+                icons::ICON_ROTATE_RIGHT,
+                "Rotate page right",
+                true,
+                EditAction::RotateRight(page),
+            );
+            tool(
+                ui,
+                icons::ICON_ARROW_UPWARD,
+                "Move page up",
+                page > 0,
+                EditAction::MoveUp(page),
+            );
+            tool(
+                ui,
+                icons::ICON_ARROW_DOWNWARD,
+                "Move page down",
+                page + 1 < pages,
+                EditAction::MoveDown(page),
+            );
+            tool(
+                ui,
+                icons::ICON_NOTE_ADD,
+                "Insert pages from a PDF after this page",
+                true,
+                EditAction::InsertPdfAfter(page),
+            );
+            tool(
+                ui,
+                icons::ICON_DELETE,
+                "Delete page",
+                pages > 1,
+                EditAction::Delete(page),
+            );
+        });
+        ui.add_space(4.0);
+    }
     let width = (ui.available_width() - 36.0).clamp(60.0, 220.0);
     let n = tab.doc.page_count();
     let heights: Vec<f32> = (0..n)
@@ -161,6 +221,13 @@ fn thumbnails(ui: &mut Ui, tab: &mut DocTab) {
                     FontId::proportional(12.0),
                     if current { pal.accent } else { pal.muted },
                 );
+                if !tab.doc.read_only {
+                    resp.context_menu(|ui| {
+                        if let Some(a) = editing::page_menu(ui, i, n) {
+                            events.push(NavEvent::Edit(a));
+                        }
+                    });
+                }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     goto = Some(i);
                 }
