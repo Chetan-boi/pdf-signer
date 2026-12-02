@@ -1443,7 +1443,7 @@ pub fn win_ansi_byte(c: char) -> u8 {
     }
 }
 
-fn write_win_ansi_string(b: &mut Vec<u8>, s: &str) {
+pub(crate) fn write_win_ansi_string(b: &mut Vec<u8>, s: &str) {
     b.push(b'(');
     for c in s.chars() {
         let byte = win_ansi_byte(c);

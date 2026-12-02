@@ -30,6 +30,7 @@
 //! ```
 
 pub mod appearance;
+pub mod edit;
 pub mod error;
 pub mod identity;
 pub mod incremental;
@@ -41,6 +42,7 @@ pub mod verify;
 pub use appearance::{
     AppearanceOptions, AppearancePreset, AppearanceText, LogoImage, NamePosition,
 };
+pub use edit::{edit_pdf, extract_pages, Edit, EditOutcome, TextBox};
 pub use error::{Result, SignerError};
 pub use identity::SigningIdentity;
 pub use keygen::{generate_self_signed_p12, KeyAlgorithm, KeygenOptions};

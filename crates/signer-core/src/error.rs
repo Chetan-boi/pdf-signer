@@ -50,6 +50,9 @@ pub enum SignerError {
     #[error("The image could not be read: {0}")]
     InvalidImage(String),
 
+    #[error("Editing failed: {0}")]
+    Edit(String),
+
     #[error("Certificate generation failed: {0}")]
     KeyGen(String),
 }
