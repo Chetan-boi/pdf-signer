@@ -945,7 +945,7 @@ const MIN_BLOCK_SIZE: f64 = 1.0;
 const SPLIT_GAIN: f64 = 1.08;
 /// Detail size from which the name stays left of the details: below it,
 /// the name moves on top if that makes the text larger.
-const READABLE_SIZE: f64 = 5.0;
+const READABLE_SIZE: f64 = 6.0;
 /// Detail size below which the compact arrangement replaces the stacked one.
 const COMFORTABLE_SIZE: f64 = 7.0;
 

@@ -20,7 +20,8 @@
 </p>
 
 PDF Signer opens, searches and reads PDF documents like a desktop reader should, with tabs, thumbnails,
-bookmarks, text selection and fast HiDPI rendering. Its signature tools work the way Adobe Acrobat's
+bookmarks, text selection and fast HiDPI rendering, and handles the everyday edits: rotating, reordering,
+inserting and deleting pages, and adding text. Its signature tools work the way Adobe Acrobat's
 certificate signatures do: drag a box, choose a digital ID, and the signature is appended as an incremental
 update. Nothing is rewritten, so earlier signatures stay valid. Opening a signed document shows at once who
 signed it, whether it was certified, and whether anything changed afterwards, down to the page.
@@ -30,6 +31,7 @@ signed it, whether it was certified, and whether anything changed afterwards, do
 - [Highlights](#highlights)
 - [Download](#download)
 - [Reading documents](#reading-documents)
+- [Editing documents](#editing-documents)
 - [Signing documents](#signing-documents)
 - [Verifying signatures](#verifying-signatures)
 - [Signature appearance](#signature-appearance)
@@ -55,6 +57,13 @@ signed it, whether it was certified, and whether anything changed afterwards, do
 - Light and dark themes, and a night reading mode that darkens pages while keeping their colours.
 - Document properties, export of the current page as PNG and of the full text.
 
+**Editing**
+
+- Page tools in the thumbnails pane: rotate, move up and down, insert a blank page or the pages of another
+  PDF, extract a page, delete.
+- An *Add text* tool: click a page, type, pick a size and a colour.
+- Undo, and a Save that never overwrites the original by accident.
+
 **Signing**
 
 - An Acrobat-style workflow: *Sign with certificate*, drag a signature field, then sign in the
@@ -66,6 +75,8 @@ signed it, whether it was certified, and whether anything changed afterwards, do
 - Six appearance styles, including Acrobat's *Standard* look and two styles with an organisation logo. Name,
   e-mail, mobile, reason and location fields, a timestamp with milliseconds in UTC or local time, and a
   *Detect* button for the location.
+- A **Settings** tab for the look of new signatures: border, text size, name size and position, watermark
+  opacity and colours, with a live preview.
 
 **Verification**
 
@@ -131,6 +142,37 @@ menu.
 | Ctrl/Cmd+A, Ctrl/Cmd+C | Select all text on the page, copy |
 | Ctrl/Cmd+Shift+S | Sign with certificate |
 | Ctrl/Cmd+D | Document properties |
+
+## Editing documents
+
+<img src="docs/screenshots/editing.png" alt="Page tools in the thumbnails pane and text added to a page" width="920">
+
+Open the **Page thumbnails** pane. The tools above the thumbnails act on the current page, and every
+thumbnail has the same commands in its context menu (they are also in *Edit > Page*):
+
+| Command | What it does |
+| --- | --- |
+| Rotate Left / Right | Turns the page a quarter. |
+| Move Up / Down | Changes the page order. |
+| Insert Blank Page After | Adds an empty page of the same size. |
+| Insert Pages from PDF After... | Inserts every page of another PDF. |
+| Extract Page... | Saves the page as a PDF of its own. |
+| Delete Page | Removes the page (a document keeps at least one). |
+
+**Add text.** Choose the *Add text* tool in the toolbar (or *Edit > Add Text...*), click where the text should
+start, type it, and pick a size and colour. Text uses Helvetica, so it is limited to Latin-1 characters, and
+stays upright on rotated pages.
+
+<img src="docs/screenshots/add-text.png" alt="The Add text dialog" width="920">
+
+**Saving.** Edits apply to the open document only; a dot in the tab marks unsaved edits.
+<kbd>Ctrl/Cmd</kbd>+<kbd>Z</kbd> undoes the last edit (up to 20). <kbd>Ctrl/Cmd</kbd>+<kbd>S</kbd> saves: the
+first time it asks for a file name and suggests `<name>-edited.pdf`, so the original stays as it was unless
+you choose to replace it. Closing a tab or the window with unsaved edits asks first.
+
+**Signed documents.** An edit rewrites the file, which would break every signature in it. PDF Signer asks
+before editing a signed document and then removes the signatures from the edited copy, rather than leaving
+signatures that no longer verify. Edit first, sign last. Views of an earlier signed version are read-only.
 
 ## Signing documents
 
@@ -209,6 +251,8 @@ Trust is reported separately. Self-signed certificates verify cryptographically 
 issued by a certificate authority. *Sign > Export Verification Report* saves a self-contained HTML report.
 
 ## Signature appearance
+
+<img src="docs/screenshots/signature-styles.png" alt="The six signature styles, signed and verified in the reader" width="920">
 
 | Style | Description |
 | --- | --- |
@@ -415,7 +459,10 @@ the same scripts in [`.github/workflows/release.yml`](.github/workflows/release.
 `signer-core` has no GUI dependencies and can be used on its own:
 
 ```rust
-use signer_core::{sign_pdf, verify_pdf, AppearancePreset, SignRequest, SignatureRect, SigningIdentity};
+use signer_core::{
+    edit_pdf, sign_pdf, verify_pdf, AppearanceOptions, AppearancePreset, Edit, SignRequest, SignatureRect,
+    SigningIdentity,
+};
 
 let identity = SigningIdentity::from_p12_file("anna.p12", "password")?;
 let pdf = std::fs::read("agreement.pdf")?;
@@ -426,7 +473,8 @@ let signed = sign_pdf(&pdf, &identity, &SignRequest {
     reason: Some("Approved".into()),
     location: Some("Berlin".into()),
     email: Some("anna.weber@example.com".into()),
-    preset: AppearancePreset::Standard,
+    preset: AppearancePreset::Minimal,
+    appearance: AppearanceOptions { name_scale: 1.8, ..Default::default() },
     local_time: true,
     ..Default::default()
 })?;
@@ -435,6 +483,10 @@ std::fs::write("agreement-signed.pdf", &signed.pdf)?;
 
 let report = verify_pdf(&signed.pdf)?;
 assert!(report.all_valid());
+
+// Page edits rewrite the file and drop its signatures: edit first, sign last.
+let rotated = edit_pdf(&pdf, &Edit::RotatePage { page: 0, clockwise: true })?;
+assert_eq!(rotated.removed_signatures, 0);
 ```
 
 ## Project layout
@@ -445,9 +497,11 @@ crates/
     src/incremental.rs   byte-exact incremental writer and PDF serialiser
     src/sign.rs          certification and approval signatures
     src/verify.rs        verification, revision comparison, certificate details
-    src/appearance.rs    appearance styles, logos and text layout
+    src/appearance.rs    appearance styles, options, logos and text layout
+    src/edit.rs          page operations and text boxes
     src/keygen.rs        self-signed PKCS#12 generation
-    tests/signing.rs     end-to-end tests
+    tests/signing.rs     end-to-end signing tests
+    tests/editing.rs     page editing tests
   signer-cli/    pdf-signer command-line tool
   signer-gui/    desktop reader (eframe/egui, pdfium-render, rfd)
     src/app.rs           menus, tabs, toolbar, message bar
@@ -455,6 +509,8 @@ crates/
     src/navpane.rs       thumbnails, bookmarks, signature panel
     src/sign_dialog.rs   Sign with a Digital ID dialog
     src/home.rs          Home view
+    src/settings_view.rs Settings tab
+    src/editing.rs       page tools, Add text, undo and save
     src/document.rs      PDFium document, text, outline and texture caches
 scripts/fetch-pdfium.sh  PDFium download helper
 package.sh, package.ps1  macOS and Windows packaging
@@ -475,6 +531,8 @@ appearance style with and without logos, millisecond timestamps, wrong passwords
   not added yet.
 - Encrypted PDFs can be read when they have no open password, but not signed. Remove the security settings
   first.
+- Editing is deliberately basic: page operations and added text. Existing text and images cannot be
+  changed, added text is limited to Latin-1 (Helvetica), and an edit removes the document's signatures.
 - Printing, annotations and form filling are not implemented yet; use *File > Save a Copy* and print from
   another application.
 - Text selection works within one page at a time.
