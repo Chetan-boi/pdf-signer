@@ -26,6 +26,9 @@ certificate signatures do: drag a box, choose a digital ID, and the signature is
 update. Nothing is rewritten, so earlier signatures stay valid. Opening a signed document shows at once who
 signed it, whether it was certified, and whether anything changed afterwards, down to the page.
 
+> **Note:** This project was built mostly with AI, and its signing and verification code hasn't been
+> independently reviewed. Don't rely on it alone for important or legal documents.
+
 ## Contents
 
 - [Highlights](#highlights)
