@@ -12,7 +12,7 @@
 > **Note:** This project was built mostly with AI, and its signing and verification code hasn't been
 > independently reviewed. Don't rely on it alone for important or legal documents.
 
-![A signed agreement with the signature panel open](docs/screenshots/signature-panel.png)
+![A signed agreement with the signature panel open](docs/screenshots/signature-panel-dark.png)
 
 ## What it does
 
