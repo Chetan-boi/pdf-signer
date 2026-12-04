@@ -1,0 +1,4 @@
+# One fixed version for CI and local builds, so a new Rust release can't break the build.
+[toolchain]
+channel = "1.97.1"
+components = ["clippy", "rustfmt"]
