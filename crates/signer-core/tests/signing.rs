@@ -442,7 +442,9 @@ fn last_cms(pdf: &[u8]) -> Vec<u8> {
     let gap = &pdf[n[0] + n[1]..n[2]];
     let digits: Vec<u8> = gap.iter().copied().filter(u8::is_ascii_hexdigit).collect();
     let raw: Vec<u8> = digits
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
         .collect();
     assert_eq!((raw[0], raw[1]), (0x30, 0x82), "long-form SEQUENCE");
