@@ -1,11 +1,16 @@
-<img src="assets/icon.png" width="96" alt="PDF Signer logo">
+<p align="center">
+  <img src="assets/icon.png" width="112" alt="PDF Signer logo">
+</p>
 
-# PDF Signer
+<h1 align="center">PDF Signer</h1>
+
+<p align="center">
+  A PDF reader for macOS and Windows that can sign documents with a certificate<br>
+  and check existing signatures. Written in Rust.
+</p>
 
 > **Note:** This project was built mostly with AI, and its signing and verification code hasn't been
 > independently reviewed. Don't rely on it alone for important or legal documents.
-
-A PDF reader for macOS and Windows that can sign documents with a certificate and check existing signatures. Written in Rust.
 
 ![A signed agreement with the signature panel open](docs/screenshots/signature-panel.png)
 
